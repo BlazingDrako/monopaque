@@ -33,7 +33,7 @@ const KEY = 'monopaque.settings';
 const DEFAULTS = {
   palette: 'moss',
   mode: window.matchMedia && matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light',
-  width: 'wide', paper: 'lined', face: 'book', size: 'm', sound: 'off', volume: 0.6, lately: false,
+  width: 'wide', paper: 'lined', face: 'book', size: 'm', sound: 'off', volume: 0.6, lately: false, toolbar: true,
 };
 
 let settings = { ...DEFAULTS, ...JSON.parse(localStorage.getItem(KEY) || '{}') };

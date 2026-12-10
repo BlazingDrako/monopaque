@@ -1,9 +1,9 @@
 // Write: open the notebook and write. Nothing else is asked of you.
 import { useEffect, useRef, useState } from 'preact/hooks';
-import { html, autosize, gist, when, navigate, longDate } from '../util.js';
+import { html, gist, when, longDate } from '../util.js';
 import { createPage, useStore, deleteFile } from '../store.js';
-import { useSettings } from '../settings.js';
-import { onTypeKey } from '../sound.js';
+import { useSettings, setSetting } from '../settings.js';
+import { Editor, Toolbar } from './editor.js';
 import { toast } from '../toast.js';
 import { KindChips, KindDot, Img, picturesFrom } from './common.js';
 
@@ -17,29 +17,27 @@ export function Write() {
   const [body, setBody] = useState(saved.body || '');
   const [kind, setKind] = useState(saved.kind || null);
   const [pics, setPics] = useState(saved.pics || []);
-  const ta = useRef();
+  const [doc, setDoc] = useState(1);
+  const ed = useRef();
 
-  useEffect(() => { localStorage.setItem(DRAFT, JSON.stringify({ body, kind, pics })); autosize(ta.current); }, [body, kind, pics]);
-  useEffect(() => { ta.current?.focus(); }, []);
+  useEffect(() => { localStorage.setItem(DRAFT, JSON.stringify({ body, kind, pics })); }, [body, kind, pics]);
 
   async function keep() {
     const text = body.trim();
     if (!text && !pics.length) return;
     const k = kind || (text.length > 400 || text.includes('\n\n') ? 'thread' : 'spark');
     await createPage({ kind: k, body: text, attachments: pics });
-    setBody(''); setKind(null); setPics([]);
+    setBody(''); setKind(null); setPics([]); setDoc(d => d + 1);
     toast('Kept');
-    ta.current?.focus();
   }
 
   function onKey(e) {
-    onTypeKey(e);
     if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); keep(); }
   }
 
-  async function onPaste(e) {
-    const ids = await picturesFrom(e.clipboardData);
-    if (ids.length) { e.preventDefault(); setPics(p => [...p, ...ids]); }
+  async function onPictures(dt) {
+    const ids = await picturesFrom(dt);
+    if (ids.length) setPics(p => [...p, ...ids]);
   }
   async function onDrop(e) {
     e.preventDefault();
@@ -58,13 +56,15 @@ export function Write() {
     <main class="scroll">
       <div class="page-col write" onDragOver=${e => e.preventDefault()} onDrop=${onDrop}>
         <div class="dateline">${longDate(Date.now())}</div>
-        <label class="sr" for="jot">Write</label>
-        <textarea id="jot" ref=${ta} class="paper" placeholder="Start writing" value=${body}
-          onInput=${e => { setBody(e.target.value); autosize(e.target); }} onKeyDown=${onKey} onPaste=${onPaste}></textarea>
+        ${s.toolbar ? html`<${Toolbar} target=${ed} />` : null}
+        <${Editor} id="jot" docKey=${doc} value=${body} placeholder="Start writing" autofocus editorRef=${ed}
+          onChange=${setBody} onKeyDown=${onKey} onPictures=${onPictures} />
         ${pics.length ? html`<div class="imgs">${pics.map(id => html`<${Img} key=${id} id=${id} onRemove=${() => { setPics(pics.filter(x => x !== id)); deleteFile(id); }} />`)}</div>` : null}
         <div class="write-foot">
           <${KindChips} value=${kind} onChange=${setKind} />
           <div class="write-actions">
+            <button class=${'ghost-btn' + (s.toolbar ? ' on' : '')} aria-pressed=${s.toolbar} title="Show or hide formatting"
+              onClick=${() => setSetting({ toolbar: !s.toolbar })}><span class="aa-ico">Aa</span>Format</button>
             <label class="ghost-btn file-btn" title="Add a picture">
               <input type="file" accept="image/*" multiple onChange=${pick} />Picture</label>
             <span class="hint">${isMac ? '⌘' : 'Ctrl'} + Enter to keep</span>

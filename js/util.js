@@ -1,6 +1,7 @@
 // Small helpers shared across monopaque.
 import { h } from 'preact';
 import htm from 'htm';
+import { plain } from './md.js';
 
 export const html = htm.bind(h);
 
@@ -25,12 +26,12 @@ export function inverseRel(rel) {
 // A short name for a page: its title, else its first line.
 export function gist(page, max = 60) {
   if (!page) return '';
-  const src = (page.title || page.body || '').trim().split('\n')[0] || 'Untitled';
+  const src = plain(page.title || page.body || '').trim().split('\n').find(l => l.trim())?.trim() || 'Untitled';
   return src.length > max ? src.slice(0, max - 1).trimEnd() + '…' : src;
 }
 
 export function excerpt(text, max = 220) {
-  const t = (text || '').replace(/\s+/g, ' ').trim();
+  const t = plain(text || '').replace(/\s+/g, ' ').trim();
   return t.length > max ? t.slice(0, max - 1).trimEnd() + '…' : t;
 }
 
@@ -65,7 +66,7 @@ export const URL_RE = /https?:\/\/[^\s<>"')]+/g;
 
 export function matches(page, q) {
   if (!q) return true;
-  const hay = ((page.title || '') + ' ' + (page.body || '')).toLowerCase();
+  const hay = ((page.title || '') + ' ' + plain(page.body || '')).toLowerCase();
   return q.toLowerCase().split(/\s+/).filter(Boolean).every(w => hay.includes(w));
 }
 

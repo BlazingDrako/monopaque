@@ -1,9 +1,11 @@
 // One page: read it, keep writing it, connect it, lift pieces out of it.
 import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
-import { html, KINDS, gist, when, longDate, autosize, debounce, navigate, URL_RE, inverseRel, Icon, ICONS, uid } from '../util.js';
+import { html, KINDS, gist, when, longDate, debounce, navigate, URL_RE, inverseRel, Icon, ICONS, uid } from '../util.js';
 import { useStore, pageById, updatePage, deletePage, createPage, addLink, deleteLink, createDesk, saveDesk, getState } from '../store.js';
-import { onTypeKey } from '../sound.js';
+import { useSettings, setSetting } from '../settings.js';
+import { Editor, Toolbar } from './editor.js';
 import { toast } from '../toast.js';
+import { ask } from '../dialog.js';
 import { KindDot, Img, picturesFrom, ConnectPicker } from './common.js';
 
 // Place a card on a desk, in the next free slot.
@@ -35,11 +37,25 @@ export function PageView({ id }) {
   const [connecting, setConnecting] = useState(false);
   const [conf, setConf] = useState(page?.conf ?? 50);
   const [why, setWhy] = useState('');
-  const ta = useRef();
+  const [markAt, setMarkAt] = useState(null);
+  const s = useSettings();
+  const ed = useRef();
   const save = useMemo(() => debounce((pid, b) => updatePage(pid, { body: b }), 400), []);
 
-  useEffect(() => { setBody(page?.body || ''); setConf(page?.conf ?? 50); setSel(null); setConnecting(false); }, [id]);
-  useEffect(() => { autosize(ta.current); }, [body, id]);
+  useEffect(() => { setBody(page?.body || ''); setConf(page?.conf ?? 50); setSel(null); setMarkAt(null); setConnecting(false); }, [id]);
+
+  // Track selected text in the editor, for lifting and taking passages to a desk.
+  useEffect(() => {
+    const f = () => {
+      const r = ed.current, sl = getSelection();
+      if (!r || !sl.rangeCount || !r.contains(sl.anchorNode)) return;
+      const t = sl.toString().trim();
+      setSel(t.length > 1 ? { text: t } : null);
+      if (t.length > 1) setMarkAt(null);
+    };
+    document.addEventListener('selectionchange', f);
+    return () => document.removeEventListener('selectionchange', f);
+  }, []);
 
   if (!page) return html`<main class="scroll"><div class="page-col narrow-col"><p class="empty">This page doesn't exist anymore. <a href="#/stream">Back to Stream</a></p></div></main>`;
 
@@ -49,11 +65,12 @@ export function PageView({ id }) {
   }).filter(x => x.other);
   const onDesks = desks.filter(d => d.cards.some(c => c.pageId === id));
   const urls = [...new Set((body.match(URL_RE) || []))];
-
-  function track(e) {
-    const t = e.target, a = t.selectionStart, b = t.selectionEnd;
-    setSel(b - a > 1 ? { text: t.value.slice(a, b).trim() } : null);
-  }
+  // Passages of this page that other thoughts were lifted from or connected to.
+  const quotes = mine.filter(x => (x.l.to === id ? x.l.toQuote : x.l.fromQuote)).map(x => ({
+    text: x.l.to === id ? x.l.toQuote : x.l.fromQuote, id: x.other.id,
+    title: (x.l.rel === 'grew from' && x.l.to === id ? 'Lifted into: ' : x.rel + ': ') + gist(x.other, 60),
+  }));
+  const marked = markAt ? mine.find(x => x.other.id === markAt) : null;
   async function lift() {
     const p = await createPage({ kind: 'spark', body: sel.text });
     await addLink(p.id, id, 'grew from', { toQuote: sel.text });
@@ -72,7 +89,7 @@ export function PageView({ id }) {
     toast('Updated');
   }
   async function remove() {
-    if (!confirm('Delete this page? Its connections and desk cards go with it. This cannot be undone.')) return;
+    if (!(await ask('Delete this page?', { detail: 'Its connections and desk cards go with it. This cannot be undone.', yes: 'Delete', danger: true }))) return;
     await deletePage(id);
     navigate('stream');
   }
@@ -95,16 +112,25 @@ export function PageView({ id }) {
       ${page.updated - page.created > 60000 ? html`<span>· edited ${when(page.updated)}</span>` : null}
     </div>
 
-    <label class="sr" for="body">Page text</label>
-    <textarea id="body" ref=${ta} class="paper page-body" value=${body} placeholder="Empty page"
-      onInput=${e => { setBody(e.target.value); autosize(e.target); save(id, e.target.value); }}
-      onKeyDown=${onTypeKey} onSelect=${track} onMouseUp=${track} onKeyUp=${track}
-      onPaste=${async e => { const ids = await picturesFrom(e.clipboardData); if (ids.length) { e.preventDefault(); addPics(ids); } }}></textarea>
+    <div class="fmt-row">
+      <button class=${'ghost-btn' + (s.toolbar ? ' on' : '')} aria-pressed=${s.toolbar} title="Show or hide formatting"
+        onClick=${() => setSetting({ toolbar: !s.toolbar })}><span class="aa-ico">Aa</span>Format</button>
+    </div>
+    ${s.toolbar ? html`<${Toolbar} target=${ed} />` : null}
+    <${Editor} id="body" className="page-body" docKey=${id} value=${page.body || ''} placeholder="Empty page" editorRef=${ed}
+      quotes=${quotes} onMark=${m => { setSel(null); setMarkAt(m.id); }}
+      onChange=${md => { setBody(md); save(id, md); }}
+      onPictures=${async dt => addPics(await picturesFrom(dt))} />
 
     ${sel ? html`<div class="sel-bar rise" role="toolbar" aria-label="Selected text">
       <span class="quiet">“${sel.text.length > 48 ? sel.text.slice(0, 46) + '…' : sel.text}”</span>
       <button class="chip on" onMouseDown=${e => e.preventDefault()} onClick=${lift}>Lift into a new thought</button>
       <${DeskMenu} label="Take passage to a desk" onPick=${d => toDesk(d, sel.text)} />
+    </div>` : marked ? html`<div class="sel-bar rise" role="status">
+      <span class="quiet">${marked.l.rel === 'grew from' && marked.l.to === id ? 'Lifted into' : marked.rel}</span>
+      <span class="writing small">${gist(marked.other, 70)}</span>
+      <a class="chip on" href=${'#/page/' + marked.other.id}>Open</a>
+      <button class="icon-btn small" aria-label="Close" onClick=${() => setMarkAt(null)}><${Icon} d=${ICONS.close} size=${14} /></button>
     </div>` : null}
 
     ${page.attachments?.length ? html`<div class="imgs">${page.attachments.map(f => html`<${Img} key=${f} id=${f}
