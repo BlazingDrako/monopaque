@@ -49,13 +49,16 @@ export async function updatePage(id, patch) {
   return page;
 }
 
-export async function deletePage(id) {
+// With { undoable: true } the pictures are kept a little longer, so restorePage can bring it all back.
+const pendingFiles = new Map();
+export async function deletePage(id, { undoable = false } = {}) {
   const page = pageById(id);
   const links = state.links.filter(l => l.from === id || l.to === id);
-  const changed = [];
+  const changed = [], removed = [];
   const desks = state.desks.map(d => {
     const cards = d.cards.filter(c => c.pageId === id).map(c => c.id);
     if (!cards.length) return d;
+    removed.push({ deskId: d.id, cards: d.cards.filter(c => c.pageId === id), groups: d.groups.map(g => ({ id: g.id, members: g.members.filter(m => cards.includes(m)) })) });
     const nd = { ...d, cards: d.cards.filter(c => c.pageId !== id), groups: d.groups.map(g => ({ ...g, members: g.members.filter(m => !cards.includes(m)) })) };
     changed.push(nd);
     return nd;
@@ -64,7 +67,32 @@ export async function deletePage(id) {
   if (page) await backend.delPage(page);
   for (const l of links) await backend.delLink(l.id);
   for (const d of changed) await backend.putDesk(d);
-  for (const f of page?.attachments || []) await backend.delFile(f);
+  const files = page?.attachments || [];
+  const purge = async () => { pendingFiles.delete(id); for (const f of files) await backend.delFile(f); };
+  if (undoable && files.length) pendingFiles.set(id, setTimeout(purge, 15000));
+  else await purge();
+  return page && { page, links, removed };
+}
+
+export async function restorePage(snap) {
+  if (!snap || pageById(snap.page.id)) return;
+  clearTimeout(pendingFiles.get(snap.page.id));
+  pendingFiles.delete(snap.page.id);
+  const alive = new Set([snap.page.id, ...state.pages.map(p => p.id)]);
+  const links = snap.links.filter(l => alive.has(l.from) && alive.has(l.to) && !state.links.some(x => x.id === l.id));
+  const changed = [];
+  const desks = state.desks.map(d => {
+    const r = snap.removed.find(x => x.deskId === d.id);
+    if (!r) return d;
+    const nd = { ...d, cards: [...d.cards, ...r.cards.filter(c => !d.cards.some(x => x.id === c.id))],
+      groups: d.groups.map(g => { const back = r.groups.find(x => x.id === g.id)?.members || []; return back.length ? { ...g, members: [...g.members, ...back] } : g; }) };
+    changed.push(nd);
+    return nd;
+  });
+  emit({ pages: [snap.page, ...state.pages].sort((a, b) => b.created - a.created), links: [...state.links, ...links], desks });
+  await backend.putPage(snap.page);
+  for (const l of links) await backend.putLink(l);
+  for (const d of changed) await backend.putDesk(d);
 }
 
 // ---- links ----
