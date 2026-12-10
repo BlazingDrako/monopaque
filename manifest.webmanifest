@@ -1,0 +1,14 @@
+{
+  "name": "monopaque",
+  "short_name": "monopaque",
+  "description": "A private, local-first notebook for thinking.",
+  "start_url": "./#/write",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#F3F0E6",
+  "theme_color": "#F3F0E6",
+  "icons": [
+    { "src": "icons/icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any" },
+    { "src": "icons/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any maskable" }
+  ]
+}
