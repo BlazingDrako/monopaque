@@ -61,7 +61,7 @@ web/                    the interface (also published as the web version)
   vendor/               Preact and htm
   fonts/, sounds/       bundled assets (see CREDITS.md)
 src-tauri/              the desktop app (Rust): window, notebook folder, file access
-design/                 the app icon source
+design/                 the app icon source (dark by default, light variant, Icon Composer file)
 ```
 
 ## Roadmap

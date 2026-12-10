@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+<defs>
+<linearGradient id="paper" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#FAF7EF"/><stop offset="1" stop-color="#EEE8D9"/></linearGradient>
+<radialGradient id="ink" cx="0.4" cy="0.35" r="0.75"><stop offset="0" stop-color="#5D7A57"/><stop offset="1" stop-color="#46603F"/></radialGradient>
+</defs>
+<rect width="1024" height="1024" fill="url(#paper)"/>
+<g stroke="#DDD6C4" stroke-width="6"><line x1="0" y1="320" x2="1024" y2="320"/><line x1="0" y1="400" x2="1024" y2="400"/><line x1="0" y1="480" x2="1024" y2="480"/><line x1="0" y1="560" x2="1024" y2="560"/><line x1="0" y1="640" x2="1024" y2="640"/><line x1="0" y1="720" x2="1024" y2="720"/><line x1="0" y1="800" x2="1024" y2="800"/><line x1="0" y1="880" x2="1024" y2="880"/><line x1="0" y1="960" x2="1024" y2="960"/></g>
+<circle cx="512" cy="508" r="172" fill="url(#ink)"/>
+</svg>
