@@ -1,5 +1,5 @@
 // Offline support: keeps a copy of the app (not your writing — that lives in IndexedDB) so it opens without a connection.
-const VERSION = 'monopaque-v0.2.0';
+const VERSION = 'monopaque-v0.2.1';
 const FILES = [
  "./",
  "index.html",

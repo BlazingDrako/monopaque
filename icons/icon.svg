@@ -1,7 +1,7 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024">
 <style>
-.p{fill:#FAF7EF} .l{stroke:#DDD6C4} .d{fill:#46603F}
-@media (prefers-color-scheme: dark) { .p{fill:#262B24} .l{stroke:#3A4136} .d{fill:#8FAE86} }
+.p{fill:#262B24} .l{stroke:#3A4136} .d{fill:#8FAE86}
+@media (prefers-color-scheme: light) { .p{fill:#FAF7EF} .l{stroke:#DDD6C4} .d{fill:#46603F} }
 </style>
 <clipPath id="sq"><rect width="1024" height="1024" rx="230"/></clipPath>
 <rect class="p" width="1024" height="1024" rx="230"/>
