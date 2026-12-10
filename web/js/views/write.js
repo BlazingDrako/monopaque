@@ -5,7 +5,8 @@ import { createPage, useStore, deleteFile } from '../store.js';
 import { useSettings, setSetting } from '../settings.js';
 import { Editor, Toolbar } from './editor.js';
 import { toast } from '../toast.js';
-import { KindChips, KindDot, Img, picturesFrom } from './common.js';
+import { KindDot, Img, picturesFrom } from './common.js';
+import { KindPicker } from '../kinds.js';
 
 const DRAFT = 'monopaque.draft';
 const isMac = /Mac|iPhone|iPad/.test(navigator.platform);
@@ -61,7 +62,7 @@ export function Write() {
           onChange=${setBody} onKeyDown=${onKey} onPictures=${onPictures} />
         ${pics.length ? html`<div class="imgs">${pics.map(id => html`<${Img} key=${id} id=${id} onRemove=${() => { setPics(pics.filter(x => x !== id)); deleteFile(id); }} />`)}</div>` : null}
         <div class="write-foot">
-          <${KindChips} value=${kind} onChange=${setKind} />
+          <${KindPicker} value=${kind} onChange=${setKind} optional label="Kind" />
           <div class="write-actions">
             <button class=${'ghost-btn' + (s.toolbar ? ' on' : '')} aria-pressed=${s.toolbar} title="Show or hide formatting"
               onClick=${() => setSetting({ toolbar: !s.toolbar })}><span class="aa-ico">Aa</span>Format</button>

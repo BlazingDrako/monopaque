@@ -8,13 +8,6 @@ export const html = htm.bind(h);
 export const uid = () =>
   Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
 
-export const KINDS = {
-  spark: { label: 'Spark', dot: '#C9973F' },
-  thread: { label: 'Thread', dot: '#7F9A78' },
-  belief: { label: 'Belief', dot: '#B9806A' },
-  question: { label: 'Question', dot: '#6F8FB0' },
-  source: { label: 'Source', dot: '#9A82B0' },
-};
 
 export const RELS = ['relates to', 'supports', 'contradicts', 'grew from', 'led to', 'answers', 'example of'];
 

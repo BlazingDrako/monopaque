@@ -33,7 +33,7 @@ export async function loadExamples() {
 
   const desk = await createDesk('Ambition');
   const card = (pageId, x, y, q = null) => ({ id: uid(), pageId, quote: q, x, y, lvl: null });
-  const cards = [card(matter.id, 80, 80, quote), card(behind.id, 400, 80), card(belief.id, 80, 330), card(shelf.id, 760, 80), card(question.id, 760, 360), card(insight.id, 400, 560), card(seneca.id, 760, 560)];
+  const cards = [card(matter.id, 80, 80, quote), card(behind.id, 540, 80), card(belief.id, 80, 500), card(shelf.id, 1000, 80), card(question.id, 1000, 440), card(insight.id, 540, 640), card(seneca.id, 1000, 680)];
   await saveDesk({ ...getState().desks.find(d => d.id === desk.id), cards, groups: [
     { id: uid(), name: 'Career', members: [cards[0].id, cards[1].id, cards[2].id], folded: false },
     { id: uid(), name: 'Rest', members: [cards[3].id, cards[4].id], folded: false },

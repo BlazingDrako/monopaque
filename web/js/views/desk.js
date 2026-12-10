@@ -1,17 +1,23 @@
-// The Desk: lay out pages and passages from anywhere side by side, connect them, fold them, follow threads.
-import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
-import { html, KINDS, RELS, gist, when, matches, navigate, uid, debounce, excerpt, inverseRel, Icon, ICONS } from '../util.js';
-import { mdToHtml, highlight, plain } from '../md.js';
+// The Desk: lay out pages and passages from anywhere, then take them apart.
+// Passages that connect somewhere are highlighted on their cards; click one to lay out what it breaks into.
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks';
+import { html, RELS, gist, when, matches, navigate, uid, debounce, excerpt, inverseRel, Icon, ICONS } from '../util.js';
+import { mdToHtml, highlight, plain, quoteKey } from '../md.js';
 import { Editor } from './editor.js';
 import { useStore, pageById, createDesk, saveDesk, deleteDesk, createPage, updatePage, addLink, updateLink, deleteLink } from '../store.js';
 import { KindDot } from './common.js';
+import { kindInfo } from '../kinds.js';
 import { ask } from '../dialog.js';
+import { toast } from '../toast.js';
 
-const WIDTH = { full: 288, compact: 256, gist: 208 };
+const WIDTH = { full: 340, compact: 280, gist: 208 };
 const DENSITIES = [['full', 'Full'], ['compact', 'Short'], ['gist', 'Gist']];
 const ZMIN = 0.15, ZMAX = 2.5;
 const clampZ = z => Math.min(ZMAX, Math.max(ZMIN, z));
 const VIEW_KEY = id => 'monopaque.view.' + id;
+const typingIn = el => el && (el.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName));
+const isMac = /Mac|iPhone|iPad/.test(navigator.platform);
+const MOD = isMac ? '⌘' : 'Ctrl+';
 
 export function DeskView({ id }) {
   const { desks } = useStore();
@@ -24,25 +30,51 @@ export function DeskView({ id }) {
   if (!desk) {
     return html`<main class="scroll"><div class="page-col narrow-col desk-empty">
       <h1 class="h1">The Desk</h1>
-      <p class="quiet lead">A table where you lay out pages and passages from anywhere in your notebook, side by side. Connect them, group them, fold them away, and follow a thought back to where it came from.</p>
+      <p class="quiet lead">A table where you lay out pages and passages from anywhere in your notebook, side by side. Pull passages out, connect them, group them, and follow a thought back to where it came from.</p>
       <button class="primary" onClick=${async () => { const d = await createDesk(''); navigate('desk/' + d.id); }}>New desk</button>
     </div></main>`;
   }
   return html`<${Desk} key=${desk.id} desk=${desk} />`;
 }
 
+// The passages of a page that links point at, grouped by passage.
+function passagesOf(pageId, links) {
+  const out = new Map();
+  for (const l of links) {
+    const q = l.from === pageId ? l.fromQuote : l.to === pageId ? l.toQuote : null;
+    if (!q) continue;
+    const other = l.from === pageId ? l.to : l.from;
+    const k = quoteKey(q);
+    if (!out.has(k)) out.set(k, { key: k, text: q, others: [] });
+    out.get(k).others.push({ link: l, pageId: other });
+  }
+  return [...out.values()];
+}
+
+// Where a line from rect r toward point t leaves r.
+function borderPoint(r, t) {
+  const cx = r.x + r.w / 2, cy = r.y + r.h / 2, dx = t[0] - cx, dy = t[1] - cy;
+  if (!dx && !dy) return [cx, cy];
+  const s = Math.min(dx ? r.w / 2 / Math.abs(dx) : Infinity, dy ? r.h / 2 / Math.abs(dy) : Infinity);
+  return [cx + dx * Math.min(1, s), cy + dy * Math.min(1, s)];
+}
+
 function Desk({ desk }) {
   const { pages, links, desks } = useStore();
   const [pos, setPos] = useState({});           // live positions while dragging
   const [sizes, setSizes] = useState({});       // measured card sizes
+  const [anchors, setAnchors] = useState({});   // measured passage positions: { cardId: { key: y } }
   const [tray, setTray] = useState(desk.cards.length === 0);
   const [q, setQ] = useState('');
   const [panel, setPanel] = useState(null);     // { type: 'page' | 'thread', cardId }
   const [depth, setDepth] = useState(1);
-  const [connecting, setConnecting] = useState(null);
+  const [connecting, setConnecting] = useState(null); // { cardId, quote }
   const [edgeMenu, setEdgeMenu] = useState(null);
   const [selected, setSelected] = useState([]);
   const [editing, setEditing] = useState(null);
+  const [textSel, setTextSel] = useState(null); // { cardId, text, x, y } (x, y on screen, inside the canvas)
+  const [marquee, setMarquee] = useState(null);
+  const [keysOpen, setKeysOpen] = useState(false);
   const [name, setName] = useState(desk.name);
   const [live, setLive] = useState({});         // live sizes while resizing
   const [view, setView] = useState(() => { try { return JSON.parse(localStorage.getItem(VIEW_KEY(desk.id))); } catch { return null; } });
@@ -51,27 +83,42 @@ function Desk({ desk }) {
   const drag = useRef(null);
   const pan = useRef(null);
   const resize = useRef(null);
+  const past = useRef([]);
+  const future = useRef([]);
+  const deskRef = useRef(desk);
+  deskRef.current = desk;
   const v = view || { x: 0, y: 0, z: 1 };
   const z = v.z;
   const saveView = useMemo(() => debounce(vw => localStorage.setItem(VIEW_KEY(desk.id), JSON.stringify(vw)), 300), [desk.id]);
   useEffect(() => { if (view) saveView(view); }, [view]);
   const ro = useRef(null);
   const els = useRef({});
-  const saveName = useMemo(() => debounce(n => saveDesk({ ...desk, name: n }), 400), [desk.id]);
+  const saveName = useMemo(() => debounce(n => saveDesk({ ...deskRef.current, name: n }), 400), [desk.id]);
 
-  // Measure cards so lines and group frames fit them.
+  // ---- measuring: card sizes, and where each highlighted passage sits on its card ----
+  const measure = () => {
+    const nextS = {}, nextA = {};
+    const zz = deskRef.z || 1;
+    for (const [cid, el] of Object.entries(els.current)) {
+      if (!el) continue;
+      nextS[cid] = { w: el.offsetWidth, h: el.offsetHeight };
+      const top = el.getBoundingClientRect().top;
+      for (const m of el.querySelectorAll('mark.hl[data-q]')) {
+        const r = m.getBoundingClientRect();
+        const y = Math.max(28, Math.min(el.offsetHeight - 14, (r.top + r.height / 2 - top) / zz));
+        (nextA[cid] ||= {})[m.dataset.q] ??= Math.round(y);
+      }
+    }
+    setSizes(s => (JSON.stringify(s) === JSON.stringify(nextS) ? s : nextS));
+    setAnchors(a => (JSON.stringify(a) === JSON.stringify(nextA) ? a : nextA));
+  };
+  deskRef.z = z;
   useEffect(() => {
     let raf;
-    ro.current = new ResizeObserver(() => {
-      cancelAnimationFrame(raf);
-      raf = requestAnimationFrame(() => {
-        const next = {};
-        for (const [cid, el] of Object.entries(els.current)) if (el) next[cid] = { w: el.offsetWidth, h: el.offsetHeight };
-        setSizes(next);
-      });
-    });
+    ro.current = new ResizeObserver(() => { cancelAnimationFrame(raf); raf = requestAnimationFrame(measure); });
     return () => ro.current.disconnect();
   }, []);
+  useEffect(() => { const r = requestAnimationFrame(measure); return () => cancelAnimationFrame(r); });
   const refFor = cid => el => {
     const prev = els.current[cid];
     if (prev && prev !== el) ro.current?.unobserve(prev);
@@ -79,7 +126,27 @@ function Desk({ desk }) {
     if (el && el !== prev) ro.current?.observe(el);
   };
 
-  const update = patch => saveDesk({ ...desk, ...patch });
+  // ---- every change to the desk goes through commit, so it can be undone ----
+  function commit(patch) {
+    const d = deskRef.current;
+    past.current.push({ cards: d.cards, groups: d.groups });
+    if (past.current.length > 60) past.current.shift();
+    future.current = [];
+    return saveDesk({ ...d, ...patch });
+  }
+  function undo() {
+    const s = past.current.pop(); if (!s) return;
+    const d = deskRef.current;
+    future.current.push({ cards: d.cards, groups: d.groups });
+    saveDesk({ ...d, ...s });
+  }
+  function redo() {
+    const s = future.current.pop(); if (!s) return;
+    const d = deskRef.current;
+    past.current.push({ cards: d.cards, groups: d.groups });
+    saveDesk({ ...d, ...s });
+  }
+
   const density = desk.density || 'full';
   const levelOf = c => c.lvl || density;
   const xy = c => pos[c.id] || { x: c.x, y: c.y };
@@ -98,24 +165,32 @@ function Desk({ desk }) {
   }
   const stackH = g => 60 + boxes[g.id].ms.length * 26;
 
-  // ---- which card stands for each end of a link ----
+  // ---- lines: from card edges, or from the passage itself ----
   const cardFor = (pageId, quote) =>
     desk.cards.find(c => c.pageId === pageId && (c.quote || null) === (quote || null)) ||
     desk.cards.find(c => c.pageId === pageId && !c.quote) ||
     desk.cards.find(c => c.pageId === pageId);
-  const center = c => {
+  const rectOf = c => {
     const g = hiddenBy(c.id);
-    if (g && boxes[g.id]) return [boxes[g.id].x + 140, boxes[g.id].y + stackH(g) / 2];
+    if (g && boxes[g.id]) return { x: boxes[g.id].x, y: boxes[g.id].y, w: 280, h: stackH(g) };
     const p = xy(c), s = size(c);
-    return [p.x + s.w / 2, p.y + s.h / 2];
+    return { x: p.x, y: p.y, w: s.w, h: s.h };
   };
+  const mid = r => [r.x + r.w / 2, r.y + r.h / 2];
+  function endPoint(c, quote, toward) {
+    const r = rectOf(c);
+    const y = quote && !hiddenBy(c.id) ? anchors[c.id]?.[quoteKey(quote)] : null;
+    if (y != null) return { pt: [toward[0] >= r.x + r.w / 2 ? r.x + r.w : r.x, r.y + y], passage: true };
+    return { pt: borderPoint(r, toward), passage: false };
+  }
   const edges = [];
   for (const l of links) {
     const a = cardFor(l.from, l.fromQuote), b = cardFor(l.to, l.toQuote);
     if (!a || !b || a.id === b.id) continue;
     const ga = hiddenBy(a.id), gb = hiddenBy(b.id);
     if (ga && ga === gb) continue;
-    edges.push({ l, a, b, p: center(a), q: center(b) });
+    const ea = endPoint(a, l.fromQuote, mid(rectOf(b))), eb = endPoint(b, l.toQuote, mid(rectOf(a)));
+    edges.push({ l, a, b, p: ea.pt, q: eb.pt, pa: ea.passage, pb: eb.passage });
   }
 
   // ---- following a thread ----
@@ -137,18 +212,17 @@ function Desk({ desk }) {
   }
   const dimmed = c => reach && !reach.has(c.pageId);
 
-  // ---- actions ----
-  function viewCenter(w = 288) {
-    const el = canvas.current;
-    return { x: Math.round((el.clientWidth / 2 - v.x) / z - w / 2 + (Math.random() * 60 - 30)), y: Math.round((el.clientHeight / 3 - v.y) / z + (Math.random() * 60 - 30)) };
-  }
-
   // ---- the view: pan and zoom ----
+  const toWorld = (sx, sy) => ({ x: (sx - v.x) / z, y: (sy - v.y) / z });
+  function viewCenter(w = 300) {
+    const el = canvas.current;
+    const p = toWorld(el.clientWidth / 2, el.clientHeight / 3);
+    return { x: Math.round(p.x - w / 2 + (Math.random() * 60 - 30)), y: Math.round(p.y + (Math.random() * 60 - 30)) };
+  }
   function bounds() {
     const cs = desk.cards.filter(c => !hiddenBy(c.id));
     if (!cs.length) return null;
-    const xs = cs.map(c => xy(c).x), ys = cs.map(c => xy(c).y);
-    return { x: Math.min(...xs), y: Math.min(...ys), x2: Math.max(...cs.map(c => xy(c).x + size(c).w)), y2: Math.max(...cs.map(c => xy(c).y + size(c).h)) };
+    return { x: Math.min(...cs.map(c => xy(c).x)), y: Math.min(...cs.map(c => xy(c).y)), x2: Math.max(...cs.map(c => xy(c).x + size(c).w)), y2: Math.max(...cs.map(c => xy(c).y + size(c).h)) };
   }
   function fit() {
     const el = canvas.current, b = bounds();
@@ -169,71 +243,160 @@ function Desk({ desk }) {
   function onWheel(e) {
     const r = canvas.current.getBoundingClientRect();
     if (e.ctrlKey || e.metaKey) { e.preventDefault(); zoomAt(Math.exp(-e.deltaY * 0.01), e.clientX - r.left, e.clientY - r.top); return; }
-    // Let scrollable card text scroll; otherwise move the desk.
-    const sc = e.target.closest?.('.card-text, .tray, .panel, .edge-menu');
+    const sc = e.target.closest?.('.card-text, .card-edit, .tray, .panel, .edge-menu, .keys');
     if (sc && sc.scrollHeight > sc.clientHeight) return;
     e.preventDefault();
+    setTextSel(null);
     setView(o => { const cur = o || { x: 0, y: 0, z: 1 }; return { ...cur, x: cur.x - e.deltaX, y: cur.y - e.deltaY }; });
   }
-  // Safari / the Mac app: trackpad pinch arrives as gesture events.
+  // Safari and the Mac app: trackpad pinch arrives as gesture events.
   useEffect(() => {
     const el = canvas.current;
     let last = 1;
     const start = e => { e.preventDefault(); last = 1; };
-    const change = e => {
-      e.preventDefault();
-      const r = el.getBoundingClientRect();
-      zoomAt(e.scale / last, e.clientX - r.left, e.clientY - r.top); last = e.scale;
-    };
+    const change = e => { e.preventDefault(); const r = el.getBoundingClientRect(); zoomAt(e.scale / last, e.clientX - r.left, e.clientY - r.top); last = e.scale; };
     el.addEventListener('gesturestart', start); el.addEventListener('gesturechange', change);
     return () => { el.removeEventListener('gesturestart', start); el.removeEventListener('gesturechange', change); };
   }, []);
 
+  const onBackground = t => t === canvas.current || t.classList?.contains('frame') || t.classList?.contains('surface-empty');
   function panStart(e) {
-    if (e.button !== 0 || !(e.target === canvas.current || e.target.classList.contains('frame') || e.target.classList.contains('surface-empty'))) return;
+    if (e.button !== 0 || !onBackground(e.target)) return;
     canvas.current.setPointerCapture(e.pointerId);
+    const r = canvas.current.getBoundingClientRect();
+    if (e.shiftKey) { pan.current = { box: true, sx: e.clientX - r.left, sy: e.clientY - r.top }; return; }
     pan.current = { sx: e.clientX, sy: e.clientY, ox: v.x, oy: v.y, moved: false };
   }
-  function addCard(pageId, quote = null, extra = {}) {
-    const c = { id: uid(), pageId, quote, lvl: null, ...viewCenter(), ...extra };
-    update({ cards: [...desk.cards, c] });
-    return c;
+
+  // ---- actions ----
+  // Nudge a new card down (then right) until it doesn't sit on another card or group.
+  function freeSpot(x, y, taken, w = WIDTH.full, h = 180) {
+    const rects = [...desk.cards.filter(c => !hiddenBy(c.id)).map(rectOf), ...Object.values(boxes).map(b => ({ x: b.x - 18, y: b.y - 46, w: b.x2 - b.x + 36, h: b.y2 - b.y + 64 })), ...taken];
+    const hits = (px, py) => rects.some(r => px < r.x + r.w + 24 && px + w + 24 > r.x && py < r.y + r.h + 24 && py + h + 24 > r.y);
+    for (let col = 0; col < 6; col++) for (let row = 0; row < 12; row++) {
+      const px = x + col * (w + 60), py = y + row * 60;
+      if (!hits(px, py)) return { x: Math.round(px), y: Math.round(py) };
+    }
+    return { x: Math.round(x), y: Math.round(y) };
   }
-  async function newNote() {
-    const p = await createPage({ kind: 'spark', body: '' });
-    const c = addCard(p.id);
+  function addCards(list, place = false) {
+    const d = deskRef.current;
+    const taken = [];
+    const cards = list.map(x => {
+      const at = place ? freeSpot(x.x, x.y, taken) : { x: x.x, y: x.y };
+      taken.push({ ...at, w: WIDTH.full, h: 180 });
+      return { id: uid(), lvl: null, quote: null, ...x, ...at };
+    });
+    commit({ cards: [...d.cards, ...cards] });
+    return cards;
+  }
+  const addCard = (pageId, quote = null, at = null) => addCards([{ pageId, quote, ...(at || viewCenter()) }])[0];
+  async function newNote(at = null) {
+    const p = await createPage({ kind: 'thought', body: '' });
+    const c = addCard(p.id, null, at);
+    setSelected([c.id]);
     setEditing(c.id);
   }
-  function removeCard(c) {
-    update({ cards: desk.cards.filter(x => x.id !== c.id), groups: desk.groups.map(g => ({ ...g, members: g.members.filter(m => m !== c.id) })).filter(g => g.members.length) });
-    if (panel?.cardId === c.id) setPanel(null);
+  function removeCards(ids) {
+    if (!ids.length) return;
+    const d = deskRef.current;
+    commit({ cards: d.cards.filter(x => !ids.includes(x.id)), groups: d.groups.map(g => ({ ...g, members: g.members.filter(m => !ids.includes(m)) })).filter(g => g.members.length) });
+    if (panel && ids.includes(panel.cardId)) setPanel(null);
+    setSelected([]);
+    toast(`Removed ${ids.length === 1 ? 'a card' : ids.length + ' cards'} from the desk · ${MOD}Z brings ${ids.length === 1 ? 'it' : 'them'} back`);
   }
-  function setLevel(c, lvl) { update({ cards: desk.cards.map(x => (x.id === c.id ? { ...x, lvl } : x)) }); }
+  const patchCard = (c, patch) => commit({ cards: deskRef.current.cards.map(x => (x.id === c.id ? { ...x, ...patch } : x)) });
   function groupSelected() {
-    const members = selected.filter(cid => desk.cards.some(c => c.id === cid));
-    const groups = desk.groups.map(g => ({ ...g, members: g.members.filter(m => !members.includes(m)) })).filter(g => g.members.length);
-    update({ groups: [...groups, { id: uid(), name: '', members, folded: false }] });
+    const d = deskRef.current;
+    const members = selected.filter(cid => d.cards.some(c => c.id === cid));
+    if (members.length < 2) return;
+    const groups = d.groups.map(g => ({ ...g, members: g.members.filter(m => !members.includes(m)) })).filter(g => g.members.length);
+    commit({ groups: [...groups, { id: uid(), name: '', members, folded: false }] });
     setSelected([]);
   }
-  const setGroup = (g, patch) => update({ groups: desk.groups.map(x => (x.id === g.id ? { ...x, ...patch } : x)) });
-  async function connectTo(c) {
-    const a = desk.cards.find(x => x.id === connecting);
+  const setGroup = (g, patch) => commit({ groups: deskRef.current.groups.map(x => (x.id === g.id ? { ...x, ...patch } : x)) });
+
+  async function connectTo(c, quote = null) {
+    const from = connecting;
     setConnecting(null);
-    if (!a || a.pageId === c.pageId) return;
-    const l = await addLink(a.pageId, c.pageId, 'relates to', { fromQuote: a.quote || undefined, toQuote: c.quote || undefined });
-    const [x1, y1] = center(a), [x2, y2] = center(c);
-    setEdgeMenu({ id: l.id, x: (x1 + x2) / 2, y: (y1 + y2) / 2 });
+    const a = desk.cards.find(x => x.id === from?.cardId);
+    if (!a || (a.pageId === c.pageId && !quote)) return;
+    const l = await addLink(a.pageId, c.pageId, 'relates to', { fromQuote: from.quote || a.quote || undefined, toQuote: quote || c.quote || undefined });
+    const ra = rectOf(a), rc = rectOf(c);
+    setEdgeMenu({ id: l.id, x: (mid(ra)[0] + mid(rc)[0]) / 2, y: (mid(ra)[1] + mid(rc)[1]) / 2 });
   }
 
-  // ---- dragging ----
+  // Lay out what a passage breaks into: the pages connected to it, beside its card.
+  function expand(c, key) {
+    const page = pageById(c.pageId);
+    const pass = passagesOf(c.pageId, links).find(p => p.key === key);
+    if (!page || !pass) return;
+    const r = rectOf(c), y0 = r.y + (anchors[c.id]?.[key] ?? 60) - 30;
+    const present = [], add = [];
+    pass.others.forEach(({ pageId }) => {
+      if (!pageById(pageId)) return;
+      const ex = desk.cards.find(x => x.pageId === pageId);
+      if (ex) present.push(ex.id); else if (!add.some(a => a.pageId === pageId)) add.push({ pageId });
+    });
+    const made = add.length ? addCards(add.map(a => ({ pageId: a.pageId, x: r.x + r.w + 90, y: y0 })), true) : [];
+    setSelected([...present, ...made.map(m => m.id)]);
+    if (!made.length && present.length) toast('Already on the desk, selected');
+  }
+
+  // Pull a selected passage out into its own thought, right next to its card.
+  async function liftText(s) {
+    const c = desk.cards.find(x => x.id === s.cardId);
+    if (!c) return;
+    setTextSel(null);
+    getSelection().removeAllRanges();
+    const p = await createPage({ kind: 'thought', body: s.text });
+    await addLink(p.id, c.pageId, 'grew from', { toQuote: s.text });
+    const r = rectOf(c), at = toWorld(s.x, s.y);
+    const [n] = addCards([{ pageId: p.id, x: r.x + r.w + 90, y: at.y - 30 }], true);
+    setSelected([n.id]);
+  }
+  function passageCard(s) {
+    const c = desk.cards.find(x => x.id === s.cardId);
+    if (!c) return;
+    setTextSel(null);
+    getSelection().removeAllRanges();
+    const r = rectOf(c), at = toWorld(s.x, s.y);
+    const [n] = addCards([{ pageId: c.pageId, quote: s.text, x: r.x + r.w + 90, y: at.y - 30 }], true);
+    setSelected([n.id]);
+  }
+
+  // Text selected inside a card: offer to lift, connect or pull it out.
+  function onTextUp(e, c) {
+    const s = getSelection(), text = s.toString().trim();
+    const r = canvas.current.getBoundingClientRect();
+    if (connecting) {
+      if (connecting.cardId !== c.id || text) { connectTo(c, text.length > 1 ? text : null); s.removeAllRanges(); }
+      return;
+    }
+    if (text.length > 1) setTextSel({ cardId: c.id, text, x: e.clientX - r.left, y: e.clientY - r.top });
+    else setTextSel(null);
+  }
+
+  // ---- dragging cards (selected cards move together) ----
   function grab(e, c) {
     if (e.button !== 0) return;
-    if (e.shiftKey) { setSelected(s => (s.includes(c.id) ? s.filter(x => x !== c.id) : [...s, c.id])); return; }
+    setTextSel(null);
+    if (connecting) { e.preventDefault(); connectTo(c); return; }
+    if (e.shiftKey || e.metaKey) { setSelected(s => (s.includes(c.id) ? s.filter(x => x !== c.id) : [...s, c.id])); return; }
+    const ids = selected.includes(c.id) ? selected : [c.id];
+    if (!selected.includes(c.id)) setSelected([c.id]);
     e.currentTarget.setPointerCapture(e.pointerId);
-    drag.current = { id: c.id, sx: e.clientX, sy: e.clientY, ox: xy(c).x, oy: xy(c).y };
+    const orig = {};
+    for (const id of ids) { const k = desk.cards.find(x => x.id === id); if (k) orig[id] = xy(k); }
+    drag.current = { ids, sx: e.clientX, sy: e.clientY, orig, moved: false };
   }
   function move(e) {
     const p = pan.current;
+    if (p?.box) {
+      const r = canvas.current.getBoundingClientRect();
+      setMarquee({ x0: p.sx, y0: p.sy, x1: e.clientX - r.left, y1: e.clientY - r.top });
+      return;
+    }
     if (p) {
       const dx = e.clientX - p.sx, dy = e.clientY - p.sy;
       if (Math.abs(dx) + Math.abs(dy) > 3) { p.moved = true; setPanning(true); }
@@ -242,11 +405,13 @@ function Desk({ desk }) {
     }
     const rs = resize.current;
     if (rs) {
-      setLive(l => ({ ...l, [rs.id]: { w: Math.max(160, Math.round(rs.w + (e.clientX - rs.sx) / z)), h: rs.gist ? null : Math.max(70, Math.round(rs.h + (e.clientY - rs.sy) / z)) } }));
+      setLive(l => ({ ...l, [rs.id]: { w: Math.max(170, Math.round(rs.w + (e.clientX - rs.sx) / z)), h: rs.gist ? null : Math.max(90, Math.round(rs.h + (e.clientY - rs.sy) / z)) } }));
       return;
     }
     const d = drag.current; if (!d) return;
-    setPos(q => ({ ...q, [d.id]: { x: d.ox + (e.clientX - d.sx) / z, y: d.oy + (e.clientY - d.sy) / z } }));
+    const dx = (e.clientX - d.sx) / z, dy = (e.clientY - d.sy) / z;
+    if (Math.abs(dx) + Math.abs(dy) > 2) d.moved = true;
+    setPos(() => { const n = {}; for (const id of d.ids) n[id] = { x: d.orig[id].x + dx, y: d.orig[id].y + dy }; return n; });
   }
   function resizeStart(e, c) {
     e.stopPropagation(); e.preventDefault();
@@ -254,24 +419,69 @@ function Desk({ desk }) {
     const s = size(c);
     resize.current = { id: c.id, sx: e.clientX, sy: e.clientY, w: s.w, h: s.h, gist: levelOf(c) === 'gist' };
   }
-  function resetSize(c) { update({ cards: desk.cards.map(x => (x.id === c.id ? { ...x, w: null, h: null } : x)) }); }
   function drop() {
     const p = pan.current;
-    if (p) { pan.current = null; setPanning(false); if (!p.moved) { setSelected([]); setEdgeMenu(null); } return; }
+    if (p?.box) {
+      pan.current = null;
+      if (marquee) {
+        const a = toWorld(Math.min(marquee.x0, marquee.x1), Math.min(marquee.y0, marquee.y1));
+        const b = toWorld(Math.max(marquee.x0, marquee.x1), Math.max(marquee.y0, marquee.y1));
+        const hit = desk.cards.filter(c => { if (hiddenBy(c.id)) return false; const r = rectOf(c); return r.x < b.x && r.x + r.w > a.x && r.y < b.y && r.y + r.h > a.y; }).map(c => c.id);
+        setSelected(s => [...new Set([...s, ...hit])]);
+      }
+      setMarquee(null);
+      return;
+    }
+    if (p) { pan.current = null; setPanning(false); if (!p.moved) { setSelected([]); setEdgeMenu(null); setTextSel(null); setConnecting(null); } return; }
     const rs = resize.current;
     if (rs) {
       resize.current = null;
       const s = live[rs.id];
-      if (s) saveDesk({ ...desk, cards: desk.cards.map(c => (c.id === rs.id ? { ...c, w: s.w, h: rs.gist ? c.h : s.h } : c)) })
+      if (s) commit({ cards: desk.cards.map(c => (c.id === rs.id ? { ...c, w: s.w, h: rs.gist ? c.h : s.h } : c)) })
         .then(() => setLive(l => { const n = { ...l }; delete n[rs.id]; return n; }));
       return;
     }
     const d = drag.current; drag.current = null;
-    if (!d || !pos[d.id]) return;
-    const at = pos[d.id];
-    saveDesk({ ...desk, cards: desk.cards.map(c => (c.id === d.id ? { ...c, x: Math.round(at.x), y: Math.round(at.y) } : c)) })
-      .then(() => setPos(x => { const n = { ...x }; delete n[d.id]; return n; }));
+    if (!d || !d.moved) { setPos({}); return; }
+    const moved = { ...pos };
+    commit({ cards: desk.cards.map(c => (moved[c.id] ? { ...c, x: Math.round(moved[c.id].x), y: Math.round(moved[c.id].y) } : c)) })
+      .then(() => setPos({}));
   }
+  function onDblBackground(e) {
+    if (!onBackground(e.target)) return;
+    const r = canvas.current.getBoundingClientRect();
+    const at = toWorld(e.clientX - r.left, e.clientY - r.top);
+    newNote({ x: Math.round(at.x - 40), y: Math.round(at.y - 20) });
+  }
+
+  // ---- keys ----
+  useEffect(() => {
+    const onKey = e => {
+      if (typingIn(document.activeElement) || document.querySelector('.dialog')) return;
+      const mod = e.metaKey || e.ctrlKey;
+      if (mod && e.key.toLowerCase() === 'z') { e.preventDefault(); e.shiftKey ? redo() : undo(); return; }
+      if (mod && e.key.toLowerCase() === 'a') { e.preventDefault(); setSelected(deskRef.current.cards.map(c => c.id)); return; }
+      if (mod) return;
+      if (e.key === 'Backspace' || e.key === 'Delete') { if (selected.length) { e.preventDefault(); removeCards(selected); } return; }
+      if (e.key === 'Escape') { setSelected([]); setConnecting(null); setTextSel(null); setEdgeMenu(null); setKeysOpen(false); return; }
+      if (e.key === 'Enter' && selected.length === 1) {
+        const c = deskRef.current.cards.find(x => x.id === selected[0]);
+        if (c && !c.quote) { e.preventDefault(); setEditing(c.id); }
+        return;
+      }
+      const k = e.key.toLowerCase();
+      if (k === 'n') { e.preventDefault(); newNote(); }
+      else if (k === 'g' && selected.length > 1) groupSelected();
+      else if (k === 'c' && selected.length === 1) setConnecting({ cardId: selected[0], quote: null });
+      else if (k === 'f') fit();
+      else if (k === '1') { const el = canvas.current; zoomAt(1 / z, el.clientWidth / 2, el.clientHeight / 2); }
+      else if (k === '=' || k === '+') zoomCenter(1.25);
+      else if (k === '-') zoomCenter(1 / 1.25);
+      else if (k === '?') setKeysOpen(o => !o);
+    };
+    document.addEventListener('keydown', onKey);
+    return () => document.removeEventListener('keydown', onKey);
+  });
 
   const results = pages.filter(p => matches(p, q.trim())).slice(0, 60);
   const onDesk = new Set(desk.cards.map(c => c.pageId));
@@ -279,6 +489,7 @@ function Desk({ desk }) {
   const anyOpen = desk.groups.some(g => !g.folded);
   let grid = 24 * z;
   while (grid < 16) grid *= 2;
+  const faded = (a, b) => reach && !(reach.has(a.pageId) && reach.has(b.pageId));
 
   return html`<div class="desk">
     <div class="desk-bar">
@@ -293,15 +504,18 @@ function Desk({ desk }) {
           <option value="__new">New desk…</option>
         </select>
       </div>
-      ${connecting ? html`<div class="connect-hint">Pick a card to connect to <button class="chip" onClick=${() => setConnecting(null)}>Cancel</button></div>` : null}
       <div class="desk-bar-right">
-        ${selected.length > 1 ? html`<button class="chip on" onClick=${groupSelected}>Group ${selected.length} cards</button>` : html`<span class="hint">Shift-click cards to group them</span>`}
+        ${selected.length > 1 ? html`<span class="quiet small-t">${selected.length} selected</span>
+          <button class="chip on" onClick=${groupSelected}>Group</button>
+          <button class="chip" onClick=${() => removeCards(selected)}>Remove</button>`
+          : selected.length === 1 ? html`<span class="hint">Backspace removes · C connects · Enter writes</span>`
+          : html`<span class="hint">Double-click the desk to write · Shift-drag to select</span>`}
         <div class="seg" role="group" aria-label="How much each card shows">
           ${DENSITIES.map(([k, label]) => html`<button class=${density === k ? 'on' : ''} aria-pressed=${density === k}
-            onClick=${() => update({ density: k, cards: desk.cards.map(c => ({ ...c, lvl: null })) })}>${label}</button>`)}
+            onClick=${() => commit({ density: k, cards: desk.cards.map(c => ({ ...c, lvl: null })) })}>${label}</button>`)}
         </div>
-        ${desk.groups.length ? html`<button class="ghost-btn" onClick=${() => update({ groups: desk.groups.map(g => ({ ...g, folded: anyOpen })) })}>${anyOpen ? 'Fold groups' : 'Unfold groups'}</button>` : null}
-        <button class="primary small" onClick=${newNote}><${Icon} d=${ICONS.plus} size=${16} />Write</button>
+        ${desk.groups.length ? html`<button class="ghost-btn" onClick=${() => commit({ groups: desk.groups.map(g => ({ ...g, folded: anyOpen })) })}>${anyOpen ? 'Fold groups' : 'Unfold groups'}</button>` : null}
+        <button class="primary small" onClick=${() => newNote()} title="New note (N)"><${Icon} d=${ICONS.plus} size=${16} />Write</button>
         <button class="icon-btn" aria-label="Delete this desk" onClick=${async () => {
           if (!(await ask('Delete this desk?', { detail: 'The pages on it stay in your notebook.', yes: 'Delete', danger: true }))) return;
           await deleteDesk(desk.id); navigate('desk'); }}><${Icon} d=${ICONS.trash} /></button>
@@ -315,14 +529,15 @@ function Desk({ desk }) {
           <input id="gq" placeholder="Search everything you've written" value=${q} onInput=${e => setQ(e.target.value)} autofocus /></div>
         <div class="quiet small-t">${results.length} ${results.length === 1 ? 'page' : 'pages'}</div>
         ${results.map(p => html`<div class="tray-item">
-          <span class="meta"><${KindDot} kind=${p.kind} size=${7} />${(KINDS[p.kind] || KINDS.spark).label} · ${when(p.created)}</span>
+          <span class="meta"><${KindDot} kind=${p.kind} size=${7} />${kindInfo(p.kind).label} · ${when(p.created)}</span>
           <span class="writing small clamp3">${gist(p, 300)}</span>
-          ${onDesk.has(p.id) ? html`<span class="quiet small-t italic">On this desk</span>` : html`<button class="chip" onClick=${() => addCard(p.id)}>Add to desk</button>`}
+          ${onDesk.has(p.id) ? html`<span class="quiet small-t italic">On this desk</span>` : html`<button class="chip" onClick=${() => { const c = addCard(p.id); setSelected([c.id]); }}>Add to desk</button>`}
         </div>`)}
         ${!pages.length ? html`<p class="quiet">Nothing written yet. Keep a few thoughts in Write, then gather them here.</p>` : null}
       </aside>` : null}
 
-      <div class=${'canvas' + (panning ? ' panning' : '')} ref=${canvas} onPointerDown=${panStart} onPointerMove=${move} onPointerUp=${drop} onPointerCancel=${drop} onWheel=${onWheel}
+      <div class=${'canvas' + (panning ? ' panning' : '') + (connecting ? ' connecting' : '')} ref=${canvas}
+        onPointerDown=${panStart} onPointerMove=${move} onPointerUp=${drop} onPointerCancel=${drop} onWheel=${onWheel} onDblClick=${onDblBackground}
         style=${`background-size:${grid}px ${grid}px;background-position:${v.x}px ${v.y}px`}>
         <div class="surface" style=${`transform:translate(${v.x}px,${v.y}px) scale(${z})`}>
           ${desk.groups.filter(g => !g.folded && boxes[g.id]).map(g => { const b = boxes[g.id]; return html`
@@ -331,20 +546,23 @@ function Desk({ desk }) {
                 <label class="sr" for=${'g' + g.id}>Group name</label>
                 <input id=${'g' + g.id} class="frame-name" placeholder="Name this group" value=${g.name} onChange=${e => setGroup(g, { name: e.target.value })} />
                 <button class="icon-btn small" aria-label="Fold group" onClick=${() => setGroup(g, { folded: true })}><${Icon} d=${ICONS.up} size=${14} /></button>
-                <button class="icon-btn small" aria-label="Ungroup" onClick=${() => update({ groups: desk.groups.filter(x => x.id !== g.id) })}><${Icon} d=${ICONS.close} size=${14} /></button>
+                <button class="icon-btn small" aria-label="Ungroup" onClick=${() => commit({ groups: desk.groups.filter(x => x.id !== g.id) })}><${Icon} d=${ICONS.close} size=${14} /></button>
               </div>
             </div>`; })}
 
           <svg class="edges" width="1" height="1" aria-hidden="true">
-            ${edges.map(({ l, a, b, p, q }) => html`<line x1=${p[0]} y1=${p[1]} x2=${q[0]} y2=${q[1]}
-              class=${'edge' + (l.rel === 'contradicts' ? ' tense' : '')} opacity=${reach && !(reach.has(a.pageId) && reach.has(b.pageId)) ? 0.1 : 1} />`)}
+            ${edges.map(({ l, a, b, p, q: qq, pa, pb }) => html`<g opacity=${faded(a, b) ? 0.1 : 1}>
+              <line x1=${p[0]} y1=${p[1]} x2=${qq[0]} y2=${qq[1]} class=${'edge' + (l.rel === 'contradicts' ? ' tense' : '')} />
+              ${pa ? html`<circle cx=${p[0]} cy=${p[1]} r="4" class="edge-end" />` : null}
+              ${pb ? html`<circle cx=${qq[0]} cy=${qq[1]} r="4" class="edge-end" />` : null}
+            </g>`)}
           </svg>
-          ${edges.map(({ l, a, b, p, q }) => html`<button class=${'edge-label' + (l.rel === 'contradicts' ? ' tense' : '')}
-            style=${`left:${(p[0] + q[0]) / 2}px;top:${(p[1] + q[1]) / 2}px;opacity:${reach && !(reach.has(a.pageId) && reach.has(b.pageId)) ? 0.1 : 1}`}
-            aria-label=${'Change link: ' + l.rel} onClick=${() => setEdgeMenu({ id: l.id, x: (p[0] + q[0]) / 2, y: (p[1] + q[1]) / 2 })}>${l.rel}</button>`)}
+          ${edges.map(({ l, a, b, p, q: qq }) => html`<button class=${'edge-label' + (l.rel === 'contradicts' ? ' tense' : '')}
+            style=${`left:${(p[0] + qq[0]) / 2}px;top:${(p[1] + qq[1]) / 2}px;opacity:${faded(a, b) ? 0.1 : 1}`}
+            aria-label=${'Change link: ' + l.rel} onPointerDown=${e => e.stopPropagation()} onClick=${() => setEdgeMenu({ id: l.id, x: (p[0] + qq[0]) / 2, y: (p[1] + qq[1]) / 2 })}>${l.rel}</button>`)}
 
           ${edgeMenu ? (() => { const l = links.find(x => x.id === edgeMenu.id); if (!l) return null; return html`
-            <div class="edge-menu rise" style=${`left:${edgeMenu.x}px;top:${edgeMenu.y + 18}px`} role="menu">
+            <div class="edge-menu rise" style=${`left:${edgeMenu.x}px;top:${edgeMenu.y + 18}px`} role="menu" onPointerDown=${e => e.stopPropagation()}>
               ${RELS.map(r => html`<button role="menuitem" class=${l.rel === r ? 'on' : ''} onClick=${() => { updateLink(l.id, { rel: r }); setEdgeMenu(null); }}>${r}</button>`)}
               <button role="menuitem" class="danger" onClick=${() => { deleteLink(l.id); setEdgeMenu(null); }}>Remove link</button>
             </div>`; })() : null}
@@ -356,24 +574,61 @@ function Desk({ desk }) {
               ${b.ms.map(c => html`<div class="stack-row"><${KindDot} kind=${pageById(c.pageId)?.kind} size=${6} />${c.quote ? gist({ body: c.quote }, 34) : gist(pageById(c.pageId), 34)}</div>`)}
             </div>`; })}
 
-          ${desk.cards.filter(c => !hiddenBy(c.id)).map(c => html`<${Card} key=${c.id} c=${c} page=${pageById(c.pageId)}
+          ${desk.cards.filter(c => !hiddenBy(c.id)).map(c => html`<${Card} key=${c.id} c=${c} page=${pageById(c.pageId)} links=${links}
             level=${levelOf(c)} at=${xy(c)} refFn=${refFor(c.id)} dim=${dimmed(c)} selected=${selected.includes(c.id)}
-            focused=${panel?.cardId === c.id} connecting=${connecting} editing=${editing === c.id}
-            onGrab=${e => grab(e, c)} onLevel=${lvl => setLevel(c, lvl)} onRemove=${() => removeCard(c)}
+            focused=${panel?.cardId === c.id} target=${connecting && connecting.cardId !== c.id} editing=${editing === c.id}
+            density=${density} w=${live[c.id]?.w || c.w} h=${live[c.id]?.h || c.h}
+            onGrab=${e => grab(e, c)} onLevel=${lvl => patchCard(c, { lvl })} onRemove=${() => removeCards([c.id])}
             onPage=${() => setPanel({ type: 'page', cardId: c.id })} onFollow=${() => { setDepth(1); setPanel({ type: 'thread', cardId: c.id }); setTray(false); }}
-            onConnect=${() => setConnecting(c.id)} onConnectHere=${() => connectTo(c)}
-            onEdit=${on => setEditing(on ? c.id : null)} density=${density}
-            w=${live[c.id]?.w || c.w} h=${live[c.id]?.h || c.h} onResize=${e => resizeStart(e, c)} onResetSize=${() => resetSize(c)} />`)}
+            onConnect=${() => setConnecting({ cardId: c.id, quote: null })} onWhole=${() => patchCard(c, { whole: !(c.whole ?? true) })}
+            onEdit=${on => setEditing(on ? c.id : null)} onTextUp=${e => onTextUp(e, c)} onMark=${key => expand(c, key)}
+            onResize=${e => resizeStart(e, c)} onResetSize=${() => patchCard(c, { w: null, h: null })} />`)}
 
           ${!desk.cards.length ? html`<div class="surface-empty"><p class="writing">An empty desk.</p>
-            <p class="quiet">Use Gather to search your notebook and bring pages here, or Write to start a note right on the desk. On any page, select some text and choose “Take passage to a desk”.</p></div>` : null}
+            <p class="quiet">Double-click anywhere to write a note here, or use Gather to bring pages in. On any page, select some text and choose “Take passage to a desk”.</p></div>` : null}
         </div>
-        <div class="zoom-ctl" role="group" aria-label="Zoom" onPointerDown=${e => e.stopPropagation()}>
+
+        ${marquee ? html`<div class="marquee" style=${`left:${Math.min(marquee.x0, marquee.x1)}px;top:${Math.min(marquee.y0, marquee.y1)}px;width:${Math.abs(marquee.x1 - marquee.x0)}px;height:${Math.abs(marquee.y1 - marquee.y0)}px`}></div>` : null}
+
+        ${connecting ? html`<div class="desk-float connect-hint rise" onPointerDown=${e => e.stopPropagation()}>
+          ${connecting.quote ? html`Connecting “${connecting.quote.length > 40 ? connecting.quote.slice(0, 38) + '…' : connecting.quote}”.` : 'Connecting.'}
+          Click a card, or select a passage in one.
+          <button class="chip" onClick=${() => setConnecting(null)}>Cancel</button></div>` : null}
+
+        ${textSel && !connecting ? html`<div class="desk-float sel-pop rise" style=${`left:${textSel.x}px;top:${textSel.y + 14}px`} onPointerDown=${e => e.stopPropagation()} onMouseDown=${e => e.preventDefault()}>
+          <button class="chip on" onClick=${() => liftText(textSel)} title="Make this passage its own thought, connected back to here">Lift out</button>
+          <button class="chip" onClick=${() => { setConnecting({ cardId: textSel.cardId, quote: textSel.text }); setTextSel(null); }}>Connect…</button>
+          <button class="chip" onClick=${() => passageCard(textSel)} title="Place this passage on the desk as its own card">Passage card</button>
+        </div>` : null}
+
+        <div class="zoom-ctl" role="group" aria-label="Zoom" onPointerDown=${e => e.stopPropagation()} onDblClick=${e => e.stopPropagation()}>
+          <button class="icon-btn small" aria-label="Undo" title=${`Undo (${MOD}Z)`} disabled=${!past.current.length} onClick=${undo}><${Icon} d=${['M9 14L4 9l5-5', 'M4 9h10a6 6 0 0 1 0 12h-3']} size=${16} /></button>
+          <span class="tb-sep"></span>
           <button class="icon-btn small" aria-label="Zoom out" onClick=${() => zoomCenter(1 / 1.25)}><${Icon} d="M6 12h12" size=${16} /></button>
-          <button class="zoom-pct" title="Back to 100%" onClick=${() => { const el = canvas.current; zoomAt(1 / z, el.clientWidth / 2, el.clientHeight / 2); }}>${Math.round(z * 100)}%</button>
+          <button class="zoom-pct" title="Back to 100% (1)" onClick=${() => { const el = canvas.current; zoomAt(1 / z, el.clientWidth / 2, el.clientHeight / 2); }}>${Math.round(z * 100)}%</button>
           <button class="icon-btn small" aria-label="Zoom in" onClick=${() => zoomCenter(1.25)}><${Icon} d=${ICONS.plus} size=${16} /></button>
-          <button class="ghost-btn small-t" title="Fit everything in view" onClick=${fit}>Fit</button>
+          <button class="ghost-btn small-t" title="Fit everything in view (F)" onClick=${fit}>Fit</button>
+          <button class="icon-btn small" aria-label="Keyboard shortcuts" title="Keyboard shortcuts (?)" onClick=${() => setKeysOpen(!keysOpen)}>?</button>
         </div>
+        ${keysOpen ? html`<div class="keys rise" onPointerDown=${e => e.stopPropagation()}>
+          <div class="eyebrow">On the desk</div>
+          <dl>
+            <dt>Double-click the desk</dt><dd>New note there</dd>
+            <dt>N</dt><dd>New note</dd>
+            <dt>Click · Shift-click</dt><dd>Select · add to selection</dd>
+            <dt>Shift-drag the desk</dt><dd>Select an area</dd>
+            <dt>${MOD}A</dt><dd>Select everything</dd>
+            <dt>Backspace</dt><dd>Remove selected cards from the desk</dd>
+            <dt>${MOD}Z · ${MOD}⇧Z</dt><dd>Undo · redo</dd>
+            <dt>Enter</dt><dd>Write in the selected note</dd>
+            <dt>C</dt><dd>Connect the selected card</dd>
+            <dt>G</dt><dd>Group the selected cards</dd>
+            <dt>Select text in a card</dt><dd>Lift it out, connect it, or make it a card</dd>
+            <dt>Click a highlighted passage</dt><dd>Lay out what it breaks into</dd>
+            <dt>F · 1 · + · −</dt><dd>Fit · 100% · zoom in · out</dd>
+            <dt>Esc</dt><dd>Clear selection, cancel</dd>
+          </dl>
+        </div>` : null}
       </div>
 
       ${panel && panelCard ? html`<aside class="side panel slide" aria-label=${panel.type === 'page' ? 'Original page' : 'Following a thread'}>
@@ -396,30 +651,49 @@ function Desk({ desk }) {
   </div>`;
 }
 
-function Card({ c, page, level, at, refFn, dim, selected, focused, connecting, editing, density, w, h, onGrab, onLevel, onRemove, onPage, onFollow, onConnect, onConnectHere, onEdit, onResize, onResetSize }) {
+// Formatted page text with its connected passages highlighted.
+function MdView({ md, quotes, cls, onMark, onDblClick, onMouseUp, reveal }) {
+  const el = useRef();
+  const key = md + '|' + JSON.stringify(quotes);
+  useLayoutEffect(() => {
+    el.current.innerHTML = mdToHtml(md); highlight(el.current, quotes);
+    const m = reveal && el.current.querySelector('mark.self');
+    if (m && el.current.scrollHeight > el.current.clientHeight) el.current.scrollTop = Math.max(0, m.offsetTop - el.current.offsetTop - 40);
+  }, [key]);
+  return html`<div ref=${el} class=${cls} onDblClick=${onDblClick} onMouseUp=${onMouseUp}
+    onClick=${e => { const m = e.target.closest?.('mark.hl[data-q]'); if (m && getSelection().isCollapsed) { e.stopPropagation(); onMark(m.dataset.q); } }}></div>`;
+}
+
+function Card({ c, page, links, level, at, refFn, dim, selected, focused, target, editing, density, w, h, onGrab, onLevel, onRemove, onPage, onFollow, onConnect, onWhole, onEdit, onTextUp, onMark, onResize, onResetSize }) {
   const save = useMemo(() => debounce((pid, b) => updatePage(pid, { body: b }), 400), []);
   if (!page) return null;
   const sized = h && level !== 'gist';
-  const label = c.quote ? 'Passage · ' + gist(page, 28) : (KINDS[page.kind] || KINDS.spark).label + ' · ' + when(page.created);
-  const cls = 'card' + (dim ? ' dim' : '') + (selected ? ' selected' : '') + (focused ? ' focused' : '') + (level === 'gist' ? ' gist' : '') + (sized ? ' sized' : '');
+  const passages = passagesOf(page.id, links);
+  const label = c.quote ? 'Passage · ' + gist(page, 28) : kindInfo(page.kind).label + ' · ' + when(page.created);
+  const cls = 'card' + (dim ? ' dim' : '') + (selected ? ' selected' : '') + (focused ? ' focused' : '') + (level === 'gist' ? ' gist' : '') + (sized ? ' sized' : '') + (target ? ' target' : '');
   const style = `left:${at.x}px;top:${at.y}px;width:${w || WIDTH[level]}px` + (sized ? `;height:${h}px` : '');
   const toggle = () => onLevel(level === 'full' ? (density === 'full' ? 'gist' : density) : 'full');
-  const target = connecting && connecting !== c.id;
-  const grip = html`<div class="card-resize" title="Drag to resize. Double-click to reset." onPointerDown=${onResize} onDblClick=${onResetSize} aria-hidden="true"></div>`;
+  const quotes = passages.map(p => ({ text: p.text, key: p.key, title: 'Breaks into ' + p.others.length + (p.others.length === 1 ? ' thought' : ' thoughts') + ' · click to lay out' }));
+  const n = passages.reduce((s, p) => s + p.others.length, 0);
+  const whole = c.whole ?? true; // the whole page is the default, like a live snapshot
 
   let body;
+  const textCls = 'card-text writing md' + (whole ? ' whole' : ' short');
   if (editing && !c.quote) {
     body = html`<${Editor} className="card-edit writing" docKey=${c.id} value=${page.body || ''} placeholder="Write what you see…" autofocus
-      onChange=${md => save(page.id, md)} onBlur=${() => { onEdit(false); }}
-      onKeyDown=${e => { if (e.key === 'Escape') e.currentTarget.blur(); }} />`;
-  } else if (c.quote) {
-    body = html`<div class=${'card-text writing quote' + (level === 'compact' ? ' clamp3' : '')}>${c.quote}</div>`;
+      onChange=${md => save(page.id, md)} onBlur=${() => onEdit(false)}
+      onKeyDown=${e => { if (e.key === 'Escape') { e.preventDefault(); e.currentTarget.blur(); } }} />`;
+  } else if (c.quote && !whole) {
+    body = html`<div class=${'card-text writing quote' + (level === 'compact' ? ' clamp3' : '')} onMouseUp=${onTextUp}>${c.quote}</div>`;
+  } else if (c.quote && whole) {
+    body = html`<${MdView} md=${page.body || ''} cls=${textCls} onMark=${onMark} onMouseUp=${onTextUp} reveal
+      quotes=${[{ text: c.quote, cls: 'self' }, ...quotes.filter(x => x.key !== quoteKeyOf(c.quote))]} />`;
   } else if (!page.body) {
     body = html`<div class="card-text writing" onDblClick=${() => onEdit(true)}><span class="quiet">Empty. Double-click to write.</span></div>`;
-  } else if (level === 'compact') {
-    body = html`<div class="card-text writing clamp3" onDblClick=${() => onEdit(true)}>${excerpt(page.body, 400)}</div>`;
+  } else if (level === 'compact' && !whole) {
+    body = html`<div class="card-text writing clamp3" onDblClick=${() => onEdit(true)} onMouseUp=${onTextUp}>${excerpt(page.body, 400)}</div>`;
   } else {
-    body = html`<div class="card-text writing md" onDblClick=${() => onEdit(true)} dangerouslySetInnerHTML=${{ __html: mdToHtml(page.body) }}></div>`;
+    body = html`<${MdView} md=${page.body} cls=${textCls} quotes=${quotes} onMark=${onMark} onDblClick=${() => onEdit(true)} onMouseUp=${onTextUp} />`;
   }
 
   return html`<div class=${cls} style=${style} ref=${refFn}>
@@ -428,20 +702,24 @@ function Card({ c, page, level, at, refFn, dim, selected, focused, connecting, e
         <span class="card-gist writing">${c.quote ? gist({ body: c.quote }, 40) : gist(page, 40)}</span>
         <button class="icon-btn small" aria-label="Open card" onPointerDown=${e => e.stopPropagation()} onClick=${toggle}><${Icon} d=${ICONS.down} size=${14} /></button>
       </div>` : html`
-      <div class="card-handle" onPointerDown=${onGrab} title="Drag to move. Shift-click to select.">
+      <div class="card-handle" onPointerDown=${onGrab} title="Drag to move. Click to select, Shift-click to add.">
         <${KindDot} kind=${page.kind} size=${7} /><span class="card-src">${label}</span>
+        ${n ? html`<span class="card-n" title=${n + ' connected passage' + (n === 1 ? '' : 's')}>${n}</span>` : null}
         <button class="icon-btn small" aria-label=${level === 'full' ? 'Fold card' : 'Open card'} onPointerDown=${e => e.stopPropagation()} onClick=${toggle}>
           <${Icon} d=${level === 'full' ? ICONS.up : ICONS.down} size=${14} /></button>
       </div>
       ${body}
-      ${level === 'full' ? html`<div class="card-foot">
-        <button onClick=${onPage}>Page</button><button onClick=${onFollow}>Follow thread</button>
-        <button onClick=${onConnect}>Connect</button><button onClick=${onRemove} aria-label="Remove from desk">Remove</button>
+      ${level === 'full' ? html`<div class="card-foot" onPointerDown=${e => e.stopPropagation()}>
+        <button onClick=${onPage} title="See where this lives">Page</button>
+        <button onClick=${onFollow}>Follow</button>
+        <button onClick=${onConnect} title="Connect (C)">Connect</button>
+        <button onClick=${onWhole} title=${whole ? (c.quote ? 'Show only the passage' : 'Show the start only') : 'Show the whole page'}>${whole ? (c.quote ? 'Passage only' : 'Shorter') : 'Whole page'}</button>
+        <button onClick=${onRemove} aria-label="Remove from desk" title="Remove from desk (Backspace)"><${Icon} d=${ICONS.close} size=${14} /></button>
       </div>` : null}`}
-    ${grip}
-    ${target ? html`<button class="connect-here" onClick=${onConnectHere}>Connect here</button>` : null}
+    <div class="card-resize" title="Drag to resize. Double-click to reset." onPointerDown=${onResize} onDblClick=${e => { e.stopPropagation(); onResetSize(); }} aria-hidden="true"></div>
   </div>`;
 }
+const quoteKeyOf = quoteKey;
 
 function SourcePanel({ c }) {
   const { links } = useStore();
@@ -455,9 +733,9 @@ function SourcePanel({ c }) {
     return { rel: out ? l.rel : inverseRel(l.rel), other: pageById(out ? l.to : l.from) };
   }).filter(x => x.other);
   return html`
-    <div class="panel-title writing">${(KINDS[page.kind] || KINDS.spark).label} · ${when(page.created)}</div>
+    <div class="panel-title writing">${kindInfo(page.kind).label} · ${when(page.created)}</div>
     <div class="source">
-      <div class="source-text writing md" ref=${el => { if (el) { el.innerHTML = mdToHtml(body); if (c.quote) highlight(el, [{ text: c.quote }]); } }}></div>
+      <div class="source-text writing md" ref=${el => { if (el) { el.innerHTML = mdToHtml(body); if (c.quote) highlight(el, [{ text: c.quote, cls: 'self' }]); } }}></div>
       ${notes.length ? html`<div class="margin"><div class="eyebrow">Margin</div>
         ${notes.map(n => html`<a href=${'#/page/' + n.other.id}><span class="accent italic">${n.rel}</span><br /><span class="writing">${gist(n.other, 40)}</span></a>`)}</div>` : null}
     </div>

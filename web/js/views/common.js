@@ -1,19 +1,9 @@
 // Pieces used by more than one view.
 import { useEffect, useState } from 'preact/hooks';
-import { html, KINDS, Icon, ICONS, gist, matches, RELS } from '../util.js';
+import { html, Icon, ICONS, gist, matches, RELS } from '../util.js';
+import { KindDot } from '../kinds.js';
+export { KindDot };
 import { fileURL, saveFile, useStore } from '../store.js';
-
-export function KindDot({ kind, size = 8 }) {
-  return html`<span class="kdot" style=${`width:${size}px;height:${size}px;background:${(KINDS[kind] || KINDS.spark).dot}`}></span>`;
-}
-
-export function KindChips({ value, onChange, optional = true }) {
-  return html`<div class="chips" role="group" aria-label="Kind of thought">
-    ${Object.entries(KINDS).map(([k, v]) => html`
-      <button type="button" class=${'chip' + (value === k ? ' on' : '')} aria-pressed=${value === k}
-        onClick=${() => onChange(optional && value === k ? null : k)}><${KindDot} kind=${k} size=${7} />${v.label}</button>`)}
-  </div>`;
-}
 
 export function Img({ id, onRemove }) {
   const [src, set] = useState(null);
