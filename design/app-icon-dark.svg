@@ -1,9 +1,10 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
 <defs>
-<linearGradient id="paper" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#262B24"/><stop offset="1" stop-color="#1B1F1A"/></linearGradient>
+<!-- the neutral graphite of macOS dark-mode icons -->
+<linearGradient id="paper" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#323234"/><stop offset="1" stop-color="#1C1C1E"/></linearGradient>
 <radialGradient id="ink" cx="0.4" cy="0.35" r="0.75"><stop offset="0" stop-color="#8FAE86"/><stop offset="1" stop-color="#6E8D66"/></radialGradient>
 </defs>
 <rect width="1024" height="1024" fill="url(#paper)"/>
-<g stroke="#3A4136" stroke-width="6"><line x1="0" y1="320" x2="1024" y2="320"/><line x1="0" y1="400" x2="1024" y2="400"/><line x1="0" y1="480" x2="1024" y2="480"/><line x1="0" y1="560" x2="1024" y2="560"/><line x1="0" y1="640" x2="1024" y2="640"/><line x1="0" y1="720" x2="1024" y2="720"/><line x1="0" y1="800" x2="1024" y2="800"/><line x1="0" y1="880" x2="1024" y2="880"/><line x1="0" y1="960" x2="1024" y2="960"/></g>
+<g stroke="#3C3C3E" stroke-width="6"><line x1="0" y1="320" x2="1024" y2="320"/><line x1="0" y1="400" x2="1024" y2="400"/><line x1="0" y1="480" x2="1024" y2="480"/><line x1="0" y1="560" x2="1024" y2="560"/><line x1="0" y1="640" x2="1024" y2="640"/><line x1="0" y1="720" x2="1024" y2="720"/><line x1="0" y1="800" x2="1024" y2="800"/><line x1="0" y1="880" x2="1024" y2="880"/><line x1="0" y1="960" x2="1024" y2="960"/></g>
 <circle cx="512" cy="508" r="172" fill="url(#ink)"/>
 </svg>

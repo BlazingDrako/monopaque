@@ -411,3 +411,5 @@ mark.hl.self { background: color-mix(in srgb, var(--accent) 22%, transparent); }
 .card-pics { display: flex; gap: 6px; padding: 0 12px 10px; overflow-x: auto; }
 .pic.small { flex: 0 0 auto; width: 96px; height: 72px; border-radius: 10px; overflow: hidden; border: 1px solid var(--line); }
 .pic.small img { width: 100%; height: 100%; object-fit: cover; border-radius: 0; }
+.card.selected, .card.focused { z-index: 7; }
+.canvas.dragging .card.selected { z-index: 8; }
