@@ -36,7 +36,10 @@
   },
   "bundle": {
     "active": true,
-    "targets": ["app", "dmg"],
+    "targets": [
+      "app",
+      "dmg"
+    ],
     "category": "Productivity",
     "shortDescription": "A private, local-first notebook for thinking",
     "longDescription": "Write freely, connect ideas, lay them side by side on a desk, and watch your beliefs change over time. Everything stays on your computer as plain files.",
@@ -47,7 +50,8 @@
       "icons/128x128.png",
       "icons/128x128@2x.png",
       "icons/icon.icns",
-      "icons/icon.ico"
+      "icons/icon.ico",
+      "icons/monopaque.icon"
     ],
     "macOS": {
       "minimumSystemVersion": "13.3"
