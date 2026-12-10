@@ -6,6 +6,7 @@ import { exportAll, importAll, eraseAll, useStore, backend } from '../store.js';
 import { isApp } from '../backend.js';
 import { preview } from '../sound.js';
 import { toast } from '../toast.js';
+import { ask, tell } from '../dialog.js';
 import { loadExamples } from '../examples.js';
 
 function Options({ label, value, options, onPick, cols = 3, render }) {
@@ -27,7 +28,7 @@ export function SettingsPanel({ onClose }) {
     const name = `monopaque-backup-${new Date().toISOString().slice(0, 10)}.json`;
     if (isApp) {
       try { await window.__TAURI__.core.invoke('save_backup', { name, text: JSON.stringify(data) }); toast('Backup saved to Downloads'); }
-      catch (err) { alert(String(err)); }
+      catch (err) { tell('The backup could not be saved.', String(err)); }
       return;
     }
     const blob = new Blob([JSON.stringify(data)], { type: 'application/json' });
@@ -41,13 +42,13 @@ export function SettingsPanel({ onClose }) {
     const f = e.target.files[0]; e.target.value = '';
     if (!f) return;
     try { await importAll(JSON.parse(await f.text())); toast('Backup restored'); }
-    catch (err) { alert(err.message || 'That file could not be read.'); }
+    catch (err) { tell('That backup could not be restored.', err.message || 'The file could not be read.'); }
   }
   async function doErase() {
     const msg = isApp
-      ? 'Erase everything in your notebook? It will be moved into a hidden ".erased" folder inside your notebook folder, so you can still recover it by hand.'
-      : 'Erase everything you have written in monopaque on this device? This cannot be undone. Export a backup first if you want to keep it.';
-    if (!confirm(msg)) return;
+      ? 'Everything moves into a hidden ".erased" folder inside your notebook folder, so you can still recover it by hand.'
+      : 'Everything you have written in this browser will be gone. This cannot be undone, so export a backup first if you want to keep it.';
+    if (!(await ask('Erase everything?', { detail: msg, yes: 'Erase', danger: true }))) return;
     await eraseAll();
     toast('Everything erased');
   }

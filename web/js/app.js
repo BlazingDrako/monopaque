@@ -7,6 +7,7 @@ import { init, useStore } from './store.js';
 import { isApp } from './backend.js';
 import { applyTheme, useSettings, setSetting } from './settings.js';
 import { Toast } from './toast.js';
+import { DialogHost } from './dialog.js';
 import { Write } from './views/write.js';
 import { Stream } from './views/stream.js';
 import { PageView } from './views/page.js';
@@ -71,6 +72,7 @@ function App() {
       <div class="body">${view}</div>
       ${panel ? html`<${SettingsPanel} onClose=${() => setPanel(false)} />` : null}
       <${Toast} />
+      <${DialogHost} />
     </div>`;
 }
 
