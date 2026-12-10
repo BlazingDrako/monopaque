@@ -71,8 +71,7 @@ export function Write() {
             <label class="ghost-btn file-btn" title="Add a picture">
               <input type="file" accept="image/*" multiple onChange=${pick} />Picture</label>
             <${LinkAdder} onAdd=${u => setRefs(r => (r.includes(u) ? r : [...r, u]))} />
-            <span class="hint">${isMac ? '⌘' : 'Ctrl'} + Enter to keep</span>
-            <button class="primary" onClick=${keep}>Keep</button>
+            <button class="primary" onClick=${keep} title=${(isMac ? '⌘' : 'Ctrl+') + 'Enter'}>Keep</button>
           </div>
         </div>
       </div>
