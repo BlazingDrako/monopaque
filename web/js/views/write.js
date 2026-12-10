@@ -5,7 +5,7 @@ import { createPage, useStore, deleteFile } from '../store.js';
 import { useSettings, setSetting } from '../settings.js';
 import { Editor, Toolbar } from './editor.js';
 import { toast } from '../toast.js';
-import { KindDot, Img, picturesFrom } from './common.js';
+import { KindDot, Img, picturesFrom, LinkChips, LinkAdder } from './common.js';
 import { KindPicker } from '../kinds.js';
 
 const DRAFT = 'monopaque.draft';
@@ -18,17 +18,18 @@ export function Write() {
   const [body, setBody] = useState(saved.body || '');
   const [kind, setKind] = useState(saved.kind || null);
   const [pics, setPics] = useState(saved.pics || []);
+  const [refs, setRefs] = useState(saved.refs || []);
   const [doc, setDoc] = useState(1);
   const ed = useRef();
 
-  useEffect(() => { localStorage.setItem(DRAFT, JSON.stringify({ body, kind, pics })); }, [body, kind, pics]);
+  useEffect(() => { localStorage.setItem(DRAFT, JSON.stringify({ body, kind, pics, refs })); }, [body, kind, pics, refs]);
 
   async function keep() {
     const text = body.trim();
-    if (!text && !pics.length) return;
+    if (!text && !pics.length && !refs.length) return;
     const k = kind || (text.length > 400 || text.includes('\n\n') ? 'thread' : 'spark');
-    await createPage({ kind: k, body: text, attachments: pics });
-    setBody(''); setKind(null); setPics([]); setDoc(d => d + 1);
+    await createPage({ kind: k, body: text, attachments: pics, refs });
+    setBody(''); setKind(null); setPics([]); setRefs([]); setDoc(d => d + 1);
     toast('Kept');
   }
 
@@ -61,6 +62,7 @@ export function Write() {
         <${Editor} id="jot" docKey=${doc} value=${body} placeholder="Start writing" autofocus editorRef=${ed}
           onChange=${setBody} onKeyDown=${onKey} onPictures=${onPictures} />
         ${pics.length ? html`<div class="imgs">${pics.map(id => html`<${Img} key=${id} id=${id} onRemove=${() => { setPics(pics.filter(x => x !== id)); deleteFile(id); }} />`)}</div>` : null}
+        <${LinkChips} urls=${refs} onRemove=${u => setRefs(refs.filter(x => x !== u))} />
         <div class="write-foot">
           <${KindPicker} value=${kind} onChange=${setKind} optional label="Kind" />
           <div class="write-actions">
@@ -68,6 +70,7 @@ export function Write() {
               onClick=${() => setSetting({ toolbar: !s.toolbar })}><span class="aa-ico">Aa</span>Format</button>
             <label class="ghost-btn file-btn" title="Add a picture">
               <input type="file" accept="image/*" multiple onChange=${pick} />Picture</label>
+            <${LinkAdder} onAdd=${u => setRefs(r => (r.includes(u) ? r : [...r, u]))} />
             <span class="hint">${isMac ? '⌘' : 'Ctrl'} + Enter to keep</span>
             <button class="primary" onClick=${keep}>Keep</button>
           </div>

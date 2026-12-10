@@ -5,14 +5,14 @@ import { html, RELS, gist, when, matches, navigate, uid, debounce, excerpt, inve
 import { mdToHtml, highlight, plain, quoteKey } from '../md.js';
 import { Editor } from './editor.js';
 import { useStore, pageById, createDesk, saveDesk, deleteDesk, createPage, updatePage, addLink, updateLink, deleteLink } from '../store.js';
-import { KindDot } from './common.js';
+import { KindDot, Img, picturesFrom, LinkChips } from './common.js';
 import { kindInfo } from '../kinds.js';
 import { ask } from '../dialog.js';
 import { toast } from '../toast.js';
 
 const WIDTH = { full: 340, compact: 280, gist: 208 };
 const DENSITIES = [['full', 'Full'], ['compact', 'Short'], ['gist', 'Gist']];
-const ZMIN = 0.15, ZMAX = 2.5;
+const ZMIN = 0.04, ZMAX = 3;
 const clampZ = z => Math.min(ZMAX, Math.max(ZMIN, z));
 const VIEW_KEY = id => 'monopaque.view.' + id;
 const typingIn = el => el && (el.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName));
@@ -49,6 +49,16 @@ function passagesOf(pageId, links) {
     out.get(k).others.push({ link: l, pageId: other });
   }
   return [...out.values()];
+}
+
+// Cards have hard edges: how far r must move to stop overlapping o (with a small gap).
+const GAP = 14;
+function pushOut(r, o) {
+  const ox = Math.min(r.x + r.w + GAP - o.x, o.x + o.w + GAP - r.x);
+  const oy = Math.min(r.y + r.h + GAP - o.y, o.y + o.h + GAP - r.y);
+  if (ox <= 0 || oy <= 0) return null;
+  if (ox < oy) return [r.x + r.w / 2 < o.x + o.w / 2 ? -ox : ox, 0];
+  return [0, r.y + r.h / 2 < o.y + o.h / 2 ? -oy : oy];
 }
 
 // Where a line from rect r toward point t leaves r.
@@ -259,7 +269,7 @@ function Desk({ desk }) {
     return () => { el.removeEventListener('gesturestart', start); el.removeEventListener('gesturechange', change); };
   }, []);
 
-  const onBackground = t => t === canvas.current || t.classList?.contains('frame') || t.classList?.contains('surface-empty');
+  const onBackground = t => t === canvas.current || t.classList?.contains('surface-empty');
   function panStart(e) {
     if (e.button !== 0 || !onBackground(e.target)) return;
     canvas.current.setPointerCapture(e.pointerId);
@@ -291,6 +301,30 @@ function Desk({ desk }) {
     return cards;
   }
   const addCard = (pageId, quote = null, at = null) => addCards([{ pageId, quote, ...(at || viewCenter()) }])[0];
+  async function addPictures(ids, at = null) {
+    if (!ids.length) return;
+    const base = at || viewCenter(260);
+    const made = addCards(ids.map(img => ({ img, pageId: null, x: base.x, y: base.y })), true);
+    setSelected(made.map(m => m.id));
+  }
+  async function onDropFiles(e) {
+    if (!e.dataTransfer?.files?.length) return;
+    e.preventDefault();
+    const r = canvas.current.getBoundingClientRect();
+    const at = toWorld(e.clientX - r.left, e.clientY - r.top);
+    addPictures(await picturesFrom(e.dataTransfer), { x: Math.round(at.x - 120), y: Math.round(at.y - 80) });
+  }
+  useEffect(() => {
+    const onPaste = async e => {
+      if (typingIn(document.activeElement)) return;
+      const files = [...(e.clipboardData?.files || [])].filter(f => f.type.startsWith('image/'));
+      if (!files.length) return;
+      e.preventDefault();
+      addPictures(await picturesFrom({ files }));
+    };
+    document.addEventListener('paste', onPaste);
+    return () => document.removeEventListener('paste', onPaste);
+  });
   async function newNote(at = null) {
     const p = await createPage({ kind: 'thought', body: '' });
     const c = addCard(p.id, null, at);
@@ -320,7 +354,7 @@ function Desk({ desk }) {
     const from = connecting;
     setConnecting(null);
     const a = desk.cards.find(x => x.id === from?.cardId);
-    if (!a || (a.pageId === c.pageId && !quote)) return;
+    if (!a || !a.pageId || !c.pageId || (a.pageId === c.pageId && !quote)) return;
     const l = await addLink(a.pageId, c.pageId, 'relates to', { fromQuote: from.quote || a.quote || undefined, toQuote: quote || c.quote || undefined });
     const ra = rectOf(a), rc = rectOf(c);
     setEdgeMenu({ id: l.id, x: (mid(ra)[0] + mid(rc)[0]) / 2, y: (mid(ra)[1] + mid(rc)[1]) / 2 });
@@ -383,12 +417,27 @@ function Desk({ desk }) {
     setTextSel(null);
     if (connecting) { e.preventDefault(); connectTo(c); return; }
     if (e.shiftKey || e.metaKey) { setSelected(s => (s.includes(c.id) ? s.filter(x => x !== c.id) : [...s, c.id])); return; }
+    e.preventDefault();
+    getSelection().removeAllRanges();
     const ids = selected.includes(c.id) ? selected : [c.id];
     if (!selected.includes(c.id)) setSelected([c.id]);
     e.currentTarget.setPointerCapture(e.pointerId);
+    setPanning('drag');
     const orig = {};
     for (const id of ids) { const k = desk.cards.find(x => x.id === id); if (k) orig[id] = xy(k); }
     drag.current = { ids, sx: e.clientX, sy: e.clientY, orig, moved: false };
+  }
+  // Drag a group by its frame or its folded stack: every card in it moves.
+  function grabGroup(e, g) {
+    if (e.button !== 0 || e.target.closest('input, button')) return;
+    e.preventDefault(); e.stopPropagation();
+    getSelection().removeAllRanges();
+    setTextSel(null);
+    canvas.current.setPointerCapture(e.pointerId);
+    setPanning('drag');
+    const orig = {};
+    for (const c of desk.cards) if (g.members.includes(c.id)) orig[c.id] = xy(c);
+    drag.current = { ids: Object.keys(orig), sx: e.clientX, sy: e.clientY, orig, moved: false };
   }
   function move(e) {
     const p = pan.current;
@@ -409,15 +458,45 @@ function Desk({ desk }) {
       return;
     }
     const d = drag.current; if (!d) return;
-    const dx = (e.clientX - d.sx) / z, dy = (e.clientY - d.sy) / z;
+    let dx = (e.clientX - d.sx) / z, dy = (e.clientY - d.sy) / z;
     if (Math.abs(dx) + Math.abs(dy) > 2) d.moved = true;
+    // Slide along other cards instead of passing over them.
+    const movers = desk.cards.filter(c => d.ids.includes(c.id) && !hiddenBy(c.id));
+    const obst = desk.cards.filter(c => !d.ids.includes(c.id) && !hiddenBy(c.id)).map(rectOf);
+    for (let it = 0; it < 10; it++) {
+      let best = null;
+      for (const k of movers) {
+        const sz = size(k), r = { x: d.orig[k.id].x + dx, y: d.orig[k.id].y + dy, w: sz.w, h: sz.h };
+        for (const o of obst) { const pu = pushOut(r, o); if (pu && (!best || Math.abs(pu[0]) + Math.abs(pu[1]) > Math.abs(best[0]) + Math.abs(best[1]))) best = pu; }
+      }
+      if (!best) break;
+      dx += best[0]; dy += best[1];
+    }
     setPos(() => { const n = {}; for (const id of d.ids) n[id] = { x: d.orig[id].x + dx, y: d.orig[id].y + dy }; return n; });
+  }
+  // After a card grows, push the cards it now covers out of its way (and so on down the line).
+  function settle(cards, id, sz) {
+    const out = cards.map(c => ({ ...c }));
+    const rect = c => { const m = c.id === id ? sz : size(c); return { x: c.x, y: c.y, w: m.w || size(c).w, h: m.h || size(c).h }; };
+    const fixed = [out.find(c => c.id === id)];
+    const queue = [...fixed];
+    while (queue.length) {
+      const f = queue.shift(), fr = rect(f);
+      for (const c of out) {
+        if (fixed.includes(c) || hiddenBy(c.id)) continue;
+        const pu = pushOut(rect(c), fr);
+        if (!pu) continue;
+        c.x = Math.round(c.x + pu[0]); c.y = Math.round(c.y + pu[1]);
+        fixed.push(c); queue.push(c);
+      }
+    }
+    return out;
   }
   function resizeStart(e, c) {
     e.stopPropagation(); e.preventDefault();
     canvas.current.setPointerCapture(e.pointerId);
     const s = size(c);
-    resize.current = { id: c.id, sx: e.clientX, sy: e.clientY, w: s.w, h: s.h, gist: levelOf(c) === 'gist' };
+    resize.current = { id: c.id, sx: e.clientX, sy: e.clientY, w: s.w, h: s.h, gist: levelOf(c) === 'gist' || !!c.img };
   }
   function drop() {
     const p = pan.current;
@@ -437,11 +516,12 @@ function Desk({ desk }) {
     if (rs) {
       resize.current = null;
       const s = live[rs.id];
-      if (s) commit({ cards: desk.cards.map(c => (c.id === rs.id ? { ...c, w: s.w, h: rs.gist ? c.h : s.h } : c)) })
+      if (s) commit({ cards: settle(desk.cards.map(c => (c.id === rs.id ? { ...c, w: s.w, h: rs.gist ? c.h : s.h } : c)), rs.id, s) })
         .then(() => setLive(l => { const n = { ...l }; delete n[rs.id]; return n; }));
       return;
     }
     const d = drag.current; drag.current = null;
+    setPanning(false);
     if (!d || !d.moved) { setPos({}); return; }
     const moved = { ...pos };
     commit({ cards: desk.cards.map(c => (moved[c.id] ? { ...c, x: Math.round(moved[c.id].x), y: Math.round(moved[c.id].y) } : c)) })
@@ -466,13 +546,13 @@ function Desk({ desk }) {
       if (e.key === 'Escape') { setSelected([]); setConnecting(null); setTextSel(null); setEdgeMenu(null); setKeysOpen(false); return; }
       if (e.key === 'Enter' && selected.length === 1) {
         const c = deskRef.current.cards.find(x => x.id === selected[0]);
-        if (c && !c.quote) { e.preventDefault(); setEditing(c.id); }
+        if (c && !c.quote && !c.img) { e.preventDefault(); setEditing(c.id); }
         return;
       }
       const k = e.key.toLowerCase();
       if (k === 'n') { e.preventDefault(); newNote(); }
       else if (k === 'g' && selected.length > 1) groupSelected();
-      else if (k === 'c' && selected.length === 1) setConnecting({ cardId: selected[0], quote: null });
+      else if (k === 'c' && selected.length === 1 && !deskRef.current.cards.find(x => x.id === selected[0])?.img) setConnecting({ cardId: selected[0], quote: null });
       else if (k === 'f') fit();
       else if (k === '1') { const el = canvas.current; zoomAt(1 / z, el.clientWidth / 2, el.clientHeight / 2); }
       else if (k === '=' || k === '+') zoomCenter(1.25);
@@ -515,6 +595,8 @@ function Desk({ desk }) {
             onClick=${() => commit({ density: k, cards: desk.cards.map(c => ({ ...c, lvl: null })) })}>${label}</button>`)}
         </div>
         ${desk.groups.length ? html`<button class="ghost-btn" onClick=${() => commit({ groups: desk.groups.map(g => ({ ...g, folded: anyOpen })) })}>${anyOpen ? 'Fold groups' : 'Unfold groups'}</button>` : null}
+        <label class="ghost-btn file-btn" title="Put pictures on the desk (or paste or drop them)"><input type="file" accept="image/*" multiple
+          onChange=${async e => { await addPictures(await picturesFrom(e.target)); e.target.value = ''; }} /><${Icon} d=${ICONS.image} size=${16} />Picture</label>
         <button class="primary small" onClick=${() => newNote()} title="New note (N)"><${Icon} d=${ICONS.plus} size=${16} />Write</button>
         <button class="icon-btn" aria-label="Delete this desk" onClick=${async () => {
           if (!(await ask('Delete this desk?', { detail: 'The pages on it stay in your notebook.', yes: 'Delete', danger: true }))) return;
@@ -536,12 +618,12 @@ function Desk({ desk }) {
         ${!pages.length ? html`<p class="quiet">Nothing written yet. Keep a few thoughts in Write, then gather them here.</p>` : null}
       </aside>` : null}
 
-      <div class=${'canvas' + (panning ? ' panning' : '') + (connecting ? ' connecting' : '')} ref=${canvas}
-        onPointerDown=${panStart} onPointerMove=${move} onPointerUp=${drop} onPointerCancel=${drop} onWheel=${onWheel} onDblClick=${onDblBackground}
+      <div class=${'canvas' + (panning ? ' panning' : '') + (panning === 'drag' ? ' dragging' : '') + (connecting ? ' connecting' : '')} ref=${canvas}
+        onPointerDown=${panStart} onPointerMove=${move} onPointerUp=${drop} onPointerCancel=${drop} onWheel=${onWheel} onDblClick=${onDblBackground} onDragOver=${e => e.preventDefault()} onDrop=${onDropFiles}
         style=${`background-size:${grid}px ${grid}px;background-position:${v.x}px ${v.y}px`}>
         <div class="surface" style=${`transform:translate(${v.x}px,${v.y}px) scale(${z})`}>
           ${desk.groups.filter(g => !g.folded && boxes[g.id]).map(g => { const b = boxes[g.id]; return html`
-            <div class="frame" style=${`left:${b.x - 18}px;top:${b.y - 46}px;width:${b.x2 - b.x + 36}px;height:${b.y2 - b.y + 64}px;opacity:${reach ? 0.4 : 1}`}>
+            <div class="frame" onPointerDown=${e => grabGroup(e, g)} title="Drag to move the whole group" style=${`left:${b.x - 18}px;top:${b.y - 46}px;width:${b.x2 - b.x + 36}px;height:${b.y2 - b.y + 64}px;opacity:${reach ? 0.4 : 1}`}>
               <div class="frame-head">
                 <label class="sr" for=${'g' + g.id}>Group name</label>
                 <input id=${'g' + g.id} class="frame-name" placeholder="Name this group" value=${g.name} onChange=${e => setGroup(g, { name: e.target.value })} />
@@ -568,13 +650,19 @@ function Desk({ desk }) {
             </div>`; })() : null}
 
           ${desk.groups.filter(g => g.folded && boxes[g.id]).map(g => { const b = boxes[g.id]; return html`
-            <div class="stack" style=${`left:${b.x}px;top:${b.y}px`}>
+            <div class="stack" onPointerDown=${e => grabGroup(e, g)} style=${`left:${b.x}px;top:${b.y}px`}>
               <div class="stack-head"><span>${g.name || 'Untitled group'} <span class="quiet">· ${b.ms.length}</span></span>
                 <button class="icon-btn small" aria-label="Unfold group" onClick=${() => setGroup(g, { folded: false })}><${Icon} d=${ICONS.down} size=${14} /></button></div>
-              ${b.ms.map(c => html`<div class="stack-row"><${KindDot} kind=${pageById(c.pageId)?.kind} size=${6} />${c.quote ? gist({ body: c.quote }, 34) : gist(pageById(c.pageId), 34)}</div>`)}
+              ${b.ms.map(c => html`<div class="stack-row">${c.img ? html`<${Icon} d=${ICONS.image} size=${12} />Picture` : html`<${KindDot} kind=${pageById(c.pageId)?.kind} size=${6} />${c.quote ? gist({ body: c.quote }, 34) : gist(pageById(c.pageId), 34)}`}</div>`)}
             </div>`; })}
 
-          ${desk.cards.filter(c => !hiddenBy(c.id)).map(c => html`<${Card} key=${c.id} c=${c} page=${pageById(c.pageId)} links=${links}
+          ${desk.cards.filter(c => !hiddenBy(c.id) && c.img).map(c => html`<div key=${c.id} ref=${refFor(c.id)}
+            class=${'card pic-card' + (selected.includes(c.id) ? ' selected' : '') + (connecting && connecting.cardId !== c.id ? ' target' : '')}
+            style=${`left:${xy(c).x}px;top:${xy(c).y}px;width:${live[c.id]?.w || c.w || 260}px`} onPointerDown=${e => grab(e, c)}>
+            <${Img} id=${c.img} cls="pic" plain />
+            <div class="card-resize" title="Drag to resize. Double-click to reset." onPointerDown=${e => resizeStart(e, c)} onDblClick=${e => { e.stopPropagation(); patchCard(c, { w: null, h: null }); }} aria-hidden="true"></div>
+          </div>`)}
+          ${desk.cards.filter(c => !hiddenBy(c.id) && !c.img).map(c => html`<${Card} key=${c.id} c=${c} page=${pageById(c.pageId)} links=${links}
             level=${levelOf(c)} at=${xy(c)} refFn=${refFor(c.id)} dim=${dimmed(c)} selected=${selected.includes(c.id)}
             focused=${panel?.cardId === c.id} target=${connecting && connecting.cardId !== c.id} editing=${editing === c.id}
             density=${density} w=${live[c.id]?.w || c.w} h=${live[c.id]?.h || c.h}
@@ -709,6 +797,8 @@ function Card({ c, page, links, level, at, refFn, dim, selected, focused, target
           <${Icon} d=${level === 'full' ? ICONS.up : ICONS.down} size=${14} /></button>
       </div>
       ${body}
+      ${level === 'full' && !editing && page.attachments?.length ? html`<div class="card-pics">${page.attachments.map(f => html`<${Img} key=${f} id=${f} cls="pic small" plain />`)}</div>` : null}
+      ${level === 'full' && page.refs?.length ? html`<${LinkChips} urls=${page.refs} small />` : null}
       ${level === 'full' ? html`<div class="card-foot" onPointerDown=${e => e.stopPropagation()}>
         <button onClick=${onPage} title="See where this lives">Page</button>
         <button onClick=${onFollow}>Follow</button>

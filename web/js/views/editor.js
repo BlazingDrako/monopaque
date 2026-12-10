@@ -125,7 +125,15 @@ export function Editor({ value, docKey, onChange, onKeyDown, onPictures, onBlur,
     const r = el.current, sel = getSelection();
     if (!sel.isCollapsed) return;
     let b = blockAt(r);
-    if (!b && r.contains(sel.anchorNode)) { exec('formatBlock', 'div'); b = blockAt(r); }
+    if (!b) {
+      // A loose first line: only wrap it in a block when it really is a shortcut,
+      // since changing the page here would swallow the space being typed.
+      if (!r.contains(sel.anchorNode)) return;
+      const pre = document.createRange();
+      pre.selectNodeContents(r); pre.setEnd(sel.anchorNode, sel.anchorOffset);
+      if (!SHORTCUTS.some(([k]) => k === pre.toString())) return;
+      exec('formatBlock', 'div'); b = blockAt(r);
+    }
     if (!b || b.closest('li') || /^H\d$/.test(b.tagName) || b.closest('blockquote')) return;
     // Text between the start of the block and the caret.
     const range = document.createRange();

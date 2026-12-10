@@ -129,6 +129,21 @@ fn nb_erase(nb: State<Notebook>) -> Result<(), String> {
     fs::create_dir_all(root.join("pages")).map_err(|e| e.to_string())
 }
 
+/// Open a web link in the user's own browser. Only http(s) and mailto links are allowed.
+#[tauri::command]
+fn open_url(url: String) -> Result<(), String> {
+    let ok = (url.starts_with("https://") || url.starts_with("http://") || url.starts_with("mailto:"))
+        && !url.chars().any(|c| c.is_control());
+    if !ok { return Err("Only web links can be opened.".into()); }
+    #[cfg(target_os = "macos")]
+    let cmd = std::process::Command::new("open").arg(&url).spawn();
+    #[cfg(target_os = "windows")]
+    let cmd = std::process::Command::new("explorer").arg(&url).spawn();
+    #[cfg(all(unix, not(target_os = "macos")))]
+    let cmd = std::process::Command::new("xdg-open").arg(&url).spawn();
+    cmd.map(|_| ()).map_err(|e| e.to_string())
+}
+
 #[tauri::command]
 fn nb_reveal(nb: State<Notebook>) -> Result<(), String> {
     let root = nb.0.to_string_lossy().into_owned();
@@ -165,7 +180,7 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
-            nb_load, nb_write_text, nb_write_bytes, nb_read_bytes, nb_delete, nb_erase, nb_reveal, save_backup
+            nb_load, nb_write_text, nb_write_bytes, nb_read_bytes, nb_delete, nb_erase, nb_reveal, save_backup, open_url
         ])
         .run(tauri::generate_context!())
         .expect("error while running monopaque");

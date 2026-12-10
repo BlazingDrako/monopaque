@@ -16,7 +16,7 @@ function pagePath(p) {
 }
 
 // A page file: a small header of `key: JSON value` lines (valid YAML), then the text.
-const META = ['id', 'kind', 'title', 'created', 'updated', 'conf', 'history', 'attachments'];
+const META = ['id', 'kind', 'title', 'created', 'updated', 'conf', 'history', 'attachments', 'refs'];
 function toMarkdown(p) {
   const head = META.filter(k => p[k] != null && !(Array.isArray(p[k]) && !p[k].length)).map(k => {
     const v = k === 'created' || k === 'updated' ? new Date(p[k]).toISOString() : p[k];
@@ -129,3 +129,17 @@ function idbBackend() {
 }
 
 export const backend = isApp ? fsBackend() : idbBackend();
+
+// The app's web view can't open new windows: send web links to the user's browser instead.
+export function openLink(url) {
+  if (isApp) return invoke('open_url', { url });
+  window.open(url, '_blank', 'noopener,noreferrer');
+}
+if (isApp) {
+  document.addEventListener('click', e => {
+    const a = e.target.closest?.('a[href]');
+    if (!a) return;
+    const href = a.getAttribute('href');
+    if (/^(https?:|mailto:)/i.test(href)) { e.preventDefault(); openLink(href); }
+  }, true);
+}
