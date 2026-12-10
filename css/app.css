@@ -381,3 +381,33 @@ mark.hl.self { background: color-mix(in srgb, var(--accent) 22%, transparent); }
 .swatch-dot { width: 20px; height: 20px; border-radius: 50%; border: 2px solid transparent; }
 .swatch-dot.on { border-color: var(--ink); }
 .kind-menu.up { top: auto; bottom: calc(100% + 6px); }
+.editor.card-edit.is-empty::before { left: 16px; }
+.canvas.dragging, .canvas.dragging * { -webkit-user-select: none !important; user-select: none !important; cursor: grabbing !important; }
+.frame { cursor: grab; }
+.stack { cursor: grab; }
+
+/* ---- attached links ---- */
+.link-chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 12px; }
+.link-chip { display: inline-flex; align-items: center; max-width: 100%; border: 1px solid var(--line); border-radius: 10px; background: var(--sheet); overflow: hidden; }
+.link-chip a { display: inline-flex; align-items: center; gap: 6px; padding: 6px 10px; color: var(--accent); font-size: 13px; text-decoration: none; min-width: 0; }
+.link-chip a span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 320px; }
+.link-chip a:hover { background: var(--hover); }
+.link-chip button { width: 26px; height: 28px; display: inline-flex; align-items: center; justify-content: center; color: var(--muted); border-left: 1px solid var(--line); }
+.link-chip button:hover { color: var(--ink); background: var(--hover); }
+.link-chips.small { margin: 0; padding: 0 12px 10px; gap: 4px; }
+.link-chips.small .link-chip a { padding: 3px 8px; font-size: 12px; }
+.link-chips.small .link-chip a span { max-width: 200px; }
+.links-in { margin-top: 14px; }
+.link-add { display: inline-flex; align-items: center; gap: 6px; }
+.link-add .field { height: 36px; width: 260px; }
+.field.bad { border-color: #B9806A; }
+
+/* ---- pictures on the desk ---- */
+.pic-card { padding: 0; overflow: hidden; border-radius: 16px; cursor: grab; background: var(--sheet); }
+.pic { margin: 0; display: block; }
+.pic img { display: block; width: 100%; height: auto; border-radius: inherit; -webkit-user-drag: none; user-select: none; pointer-events: none; }
+.pic-card .pic img { border-radius: 15px; }
+.pic .img-ph { height: 160px; background: var(--hover); }
+.card-pics { display: flex; gap: 6px; padding: 0 12px 10px; overflow-x: auto; }
+.pic.small { flex: 0 0 auto; width: 96px; height: 72px; border-radius: 10px; overflow: hidden; border: 1px solid var(--line); }
+.pic.small img { width: 100%; height: 100%; object-fit: cover; border-radius: 0; }

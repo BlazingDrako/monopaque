@@ -6,7 +6,7 @@ import { useSettings, setSetting } from '../settings.js';
 import { Editor, Toolbar } from './editor.js';
 import { toast } from '../toast.js';
 import { ask } from '../dialog.js';
-import { Img, picturesFrom, ConnectPicker } from './common.js';
+import { Img, picturesFrom, ConnectPicker, LinkChips, LinkAdder } from './common.js';
 import { KindPicker } from '../kinds.js';
 
 // Place a card on a desk, in the next free slot.
@@ -135,9 +135,12 @@ export function PageView({ id }) {
     ${page.conf == null ? html`<button class="ghost-btn add-pic" onClick=${() => { const c = page.history?.length ? page.history[page.history.length - 1].conf : 50; setConf(c); updatePage(id, { conf: c, history: page.history?.length ? page.history : [{ at: Date.now(), conf: c, why: 'Started tracking.' }] }); }}>
       <span class="aa-ico">%</span>Track how sure I am</button>` : null}
     <label class="ghost-btn file-btn add-pic"><input type="file" accept="image/*" multiple onChange=${async e => { await addPics(await picturesFrom(e.target)); e.target.value = ''; }} /><${Icon} d=${ICONS.image} />Add a picture</label>
+    <${LinkAdder} cls="ghost-btn add-pic" label="Attach a link" onAdd=${u => updatePage(id, { refs: [...new Set([...(page.refs || []), u])] })} />
 
-    ${urls.length ? html`<section class="block"><h2 class="eyebrow">Links in this page</h2>
-      ${urls.map(u => html`<a class="url" href=${u} target="_blank" rel="noopener noreferrer"><${Icon} d=${ICONS.link} size=${15} />${u.replace(/^https?:\/\//, '')}</a>`)}</section>` : null}
+    ${page.refs?.length || urls.length ? html`<section class="block"><h2 class="eyebrow">Links</h2>
+      <${LinkChips} urls=${page.refs || []} onRemove=${u => updatePage(id, { refs: page.refs.filter(x => x !== u) })} />
+      ${urls.filter(u => !(page.refs || []).includes(u)).length ? html`<div class="quiet small-t links-in">In the text</div>
+        <${LinkChips} urls=${urls.filter(u => !(page.refs || []).includes(u))} />` : null}</section>` : null}
 
     ${page.conf != null ? html`<section class="belief">
       <div class="belief-top"><span class="quiet">How sure I am</span><span class="big-num">${page.conf ?? 50}%</span>
