@@ -51,16 +51,6 @@ function passagesOf(pageId, links) {
   return [...out.values()];
 }
 
-// Cards have hard edges: how far r must move to stop overlapping o (with a small gap).
-const GAP = 14;
-function pushOut(r, o) {
-  const ox = Math.min(r.x + r.w + GAP - o.x, o.x + o.w + GAP - r.x);
-  const oy = Math.min(r.y + r.h + GAP - o.y, o.y + o.h + GAP - r.y);
-  if (ox <= 0 || oy <= 0) return null;
-  if (ox < oy) return [r.x + r.w / 2 < o.x + o.w / 2 ? -ox : ox, 0];
-  return [0, r.y + r.h / 2 < o.y + o.h / 2 ? -oy : oy];
-}
-
 // Where a line from rect r toward point t leaves r.
 function borderPoint(r, t) {
   const cx = r.x + r.w / 2, cy = r.y + r.h / 2, dx = t[0] - cx, dy = t[1] - cy;
@@ -458,39 +448,9 @@ function Desk({ desk }) {
       return;
     }
     const d = drag.current; if (!d) return;
-    let dx = (e.clientX - d.sx) / z, dy = (e.clientY - d.sy) / z;
+    const dx = (e.clientX - d.sx) / z, dy = (e.clientY - d.sy) / z;
     if (Math.abs(dx) + Math.abs(dy) > 2) d.moved = true;
-    // Slide along other cards instead of passing over them.
-    const movers = desk.cards.filter(c => d.ids.includes(c.id) && !hiddenBy(c.id));
-    const obst = desk.cards.filter(c => !d.ids.includes(c.id) && !hiddenBy(c.id)).map(rectOf);
-    for (let it = 0; it < 10; it++) {
-      let best = null;
-      for (const k of movers) {
-        const sz = size(k), r = { x: d.orig[k.id].x + dx, y: d.orig[k.id].y + dy, w: sz.w, h: sz.h };
-        for (const o of obst) { const pu = pushOut(r, o); if (pu && (!best || Math.abs(pu[0]) + Math.abs(pu[1]) > Math.abs(best[0]) + Math.abs(best[1]))) best = pu; }
-      }
-      if (!best) break;
-      dx += best[0]; dy += best[1];
-    }
     setPos(() => { const n = {}; for (const id of d.ids) n[id] = { x: d.orig[id].x + dx, y: d.orig[id].y + dy }; return n; });
-  }
-  // After a card grows, push the cards it now covers out of its way (and so on down the line).
-  function settle(cards, id, sz) {
-    const out = cards.map(c => ({ ...c }));
-    const rect = c => { const m = c.id === id ? sz : size(c); return { x: c.x, y: c.y, w: m.w || size(c).w, h: m.h || size(c).h }; };
-    const fixed = [out.find(c => c.id === id)];
-    const queue = [...fixed];
-    while (queue.length) {
-      const f = queue.shift(), fr = rect(f);
-      for (const c of out) {
-        if (fixed.includes(c) || hiddenBy(c.id)) continue;
-        const pu = pushOut(rect(c), fr);
-        if (!pu) continue;
-        c.x = Math.round(c.x + pu[0]); c.y = Math.round(c.y + pu[1]);
-        fixed.push(c); queue.push(c);
-      }
-    }
-    return out;
   }
   function resizeStart(e, c) {
     e.stopPropagation(); e.preventDefault();
@@ -516,7 +476,7 @@ function Desk({ desk }) {
     if (rs) {
       resize.current = null;
       const s = live[rs.id];
-      if (s) commit({ cards: settle(desk.cards.map(c => (c.id === rs.id ? { ...c, w: s.w, h: rs.gist ? c.h : s.h } : c)), rs.id, s) })
+      if (s) commit({ cards: desk.cards.map(c => (c.id === rs.id ? { ...c, w: s.w, h: rs.gist ? c.h : s.h } : c)) })
         .then(() => setLive(l => { const n = { ...l }; delete n[rs.id]; return n; }));
       return;
     }
@@ -532,6 +492,121 @@ function Desk({ desk }) {
     const r = canvas.current.getBoundingClientRect();
     const at = toWorld(e.clientX - r.left, e.clientY - r.top);
     newNote({ x: Math.round(at.x - 40), y: Math.round(at.y - 20) });
+  }
+
+  // ---- Tidy: lay the desk out by groups and connections ----
+  // Each group (or loose card) is a block. Blocks that connect are laid out left to right,
+  // one column per step along the connections; unconnected cards line up underneath.
+  const needFit = useRef(false);
+  useEffect(() => { if (needFit.current) { needFit.current = false; requestAnimationFrame(fit); } });
+  function tidy() {
+    const d = deskRef.current, cards = d.cards;
+    if (!cards.length) return;
+    const H_GAP = 120, V_GAP = 60, IN_GAP = 36, PAD = { l: 18, t: 46, r: 18, b: 18 };
+    const blocks = [], blockOf = new Map();
+    for (const g of d.groups) {
+      const ms = cards.filter(c => g.members.includes(c.id));
+      if (!ms.length) continue;
+      const b = { key: 'g' + g.id, g, ms };
+      blocks.push(b); ms.forEach(c => blockOf.set(c.id, b));
+    }
+    for (const c of cards) if (!blockOf.has(c.id)) { const b = { key: c.id, ms: [c] }; blocks.push(b); blockOf.set(c.id, b); }
+
+    // Which cards connect, as the desk draws them.
+    const adj = new Map(cards.map(c => [c.id, new Set()]));
+    for (const l of links) {
+      const a = cardFor(l.from, l.fromQuote), b = cardFor(l.to, l.toQuote);
+      if (a && b && a.id !== b.id) { adj.get(a.id).add(b.id); adj.get(b.id).add(a.id); }
+    }
+    const age = c => pageById(c.pageId)?.created || 0;
+
+    // Inside each block: connected cards next to each other, oldest first, in a small grid.
+    for (const b of blocks) {
+      if (b.g?.folded) {
+        const x0 = Math.min(...b.ms.map(c => c.x)), y0 = Math.min(...b.ms.map(c => c.y));
+        b.w = 280; b.h = stackH(b.g); b.pad = { l: 0, t: 0, r: 0, b: 0 };
+        b.place = new Map(b.ms.map(c => [c.id, { x: c.x - x0, y: c.y - y0 }]));
+        continue;
+      }
+      const ids = new Set(b.ms.map(c => c.id)), order = [], seen = new Set();
+      for (const start of [...b.ms].sort((x, y) => age(x) - age(y))) {
+        if (seen.has(start.id)) continue;
+        const q = [start]; seen.add(start.id);
+        while (q.length) {
+          const c = q.shift(); order.push(c);
+          for (const n of [...adj.get(c.id)].filter(id => ids.has(id) && !seen.has(id)).map(id => b.ms.find(m => m.id === id)).sort((x, y) => age(x) - age(y))) { seen.add(n.id); q.push(n); }
+        }
+      }
+      const n = order.length, cols = n <= 3 ? n : n <= 4 ? 2 : 3;
+      const colW = Array(cols).fill(0), rowH = [];
+      order.forEach((c, i) => { const s = size(c), col = i % cols, row = Math.floor(i / cols); colW[col] = Math.max(colW[col], s.w); rowH[row] = Math.max(rowH[row] || 0, s.h); });
+      const cx = colW.map((_, i) => colW.slice(0, i).reduce((a, w) => a + w + IN_GAP, 0));
+      const ry = rowH.map((_, i) => rowH.slice(0, i).reduce((a, h) => a + h + IN_GAP, 0));
+      b.pad = b.g ? PAD : { l: 0, t: 0, r: 0, b: 0 };
+      b.place = new Map(order.map((c, i) => [c.id, { x: b.pad.l + cx[i % cols], y: b.pad.t + ry[Math.floor(i / cols)] }]));
+      b.w = b.pad.l + colW.reduce((a, w) => a + w, 0) + IN_GAP * (cols - 1) + b.pad.r;
+      b.h = b.pad.t + rowH.reduce((a, h) => a + h, 0) + IN_GAP * (rowH.length - 1) + b.pad.b;
+    }
+
+    // How blocks connect to each other.
+    const badj = new Map(blocks.map(b => [b, new Map()]));
+    for (const [cid, ns] of adj) for (const nid of ns) {
+      const a = blockOf.get(cid), b = blockOf.get(nid);
+      if (a !== b) badj.get(a).set(b, (badj.get(a).get(b) || 0) + 1);
+    }
+    const bAge = b => Math.min(...b.ms.map(age));
+    const done = new Set(), comps = [], loose = [];
+    for (const b of [...blocks].sort((x, y) => badj.get(y).size - badj.get(x).size || bAge(x) - bAge(y))) {
+      if (done.has(b)) continue;
+      if (!badj.get(b).size) { done.add(b); loose.push(b); continue; }
+      // Columns by steps from the most connected block.
+      const layer = new Map([[b, 0]]), q = [b]; done.add(b);
+      while (q.length) {
+        const x = q.shift();
+        for (const y of [...badj.get(x).keys()].sort((p, r) => bAge(p) - bAge(r))) if (!layer.has(y)) { layer.set(y, layer.get(x) + 1); done.add(y); q.push(y); }
+      }
+      const cols = [];
+      for (const [x, l] of layer) (cols[l] ||= []).push(x);
+      // Order each column by where its neighbours sit in the column before (fewer crossings).
+      for (let i = 1; i < cols.length; i++) {
+        const prev = new Map(cols[i - 1].map((x, k) => [x, k]));
+        const bary = x => { const ks = [...badj.get(x).keys()].filter(y => prev.has(y)).map(y => prev.get(y)); return ks.length ? ks.reduce((a, k) => a + k, 0) / ks.length : 0; };
+        cols[i].sort((p, r) => bary(p) - bary(r));
+      }
+      comps.push(cols);
+    }
+
+    // Place everything, starting where the desk's cards start now.
+    const x0 = Math.min(...cards.map(c => c.x)), y0 = Math.min(...cards.map(c => c.y));
+    const origin = new Map();
+    let y = y0, widest = 0;
+    for (const cols of comps) {
+      const colH = cols.map(col => col.reduce((a, b) => a + b.h, 0) + V_GAP * (col.length - 1));
+      const H = Math.max(...colH);
+      let x = x0;
+      cols.forEach((col, i) => {
+        const w = Math.max(...col.map(b => b.w));
+        let cy = y + (H - colH[i]) / 2;
+        for (const b of col) { origin.set(b, { x: x + (w - b.w) / 2, y: cy }); cy += b.h + V_GAP; }
+        x += w + H_GAP;
+      });
+      widest = Math.max(widest, x - H_GAP - x0);
+      y += H + V_GAP * 2;
+    }
+    // Unconnected blocks: rows underneath, oldest first.
+    const rowMax = Math.max(widest, 1500);
+    let lx = x0, rowH = 0;
+    for (const b of loose.sort((p, r) => bAge(p) - bAge(r))) {
+      if (lx > x0 && lx + b.w - x0 > rowMax) { lx = x0; y += rowH + V_GAP; rowH = 0; }
+      origin.set(b, { x: lx, y });
+      lx += b.w + V_GAP; rowH = Math.max(rowH, b.h);
+    }
+
+    const pos = new Map();
+    for (const b of blocks) { const o = origin.get(b); for (const c of b.ms) { const p = b.place.get(c.id); pos.set(c.id, { x: Math.round(o.x + p.x), y: Math.round(o.y + p.y) }); } }
+    needFit.current = true;
+    commit({ cards: cards.map(c => ({ ...c, ...pos.get(c.id) })) });
+    toast(`Tidied · ${MOD}Z puts it back`);
   }
 
   // ---- keys ----
@@ -554,6 +629,7 @@ function Desk({ desk }) {
       else if (k === 'g' && selected.length > 1) groupSelected();
       else if (k === 'c' && selected.length === 1 && !deskRef.current.cards.find(x => x.id === selected[0])?.img) setConnecting({ cardId: selected[0], quote: null });
       else if (k === 'f') fit();
+      else if (k === 't') tidy();
       else if (k === '1') { const el = canvas.current; zoomAt(1 / z, el.clientWidth / 2, el.clientHeight / 2); }
       else if (k === '=' || k === '+') zoomCenter(1.25);
       else if (k === '-') zoomCenter(1 / 1.25);
@@ -587,13 +663,12 @@ function Desk({ desk }) {
       <div class="desk-bar-right">
         ${selected.length > 1 ? html`<span class="quiet small-t">${selected.length} selected</span>
           <button class="chip on" onClick=${groupSelected}>Group</button>
-          <button class="chip" onClick=${() => removeCards(selected)}>Remove</button>`
-          : selected.length === 1 ? html`<span class="hint">Backspace removes · C connects · Enter writes</span>`
-          : html`<span class="hint">Double-click the desk to write · Shift-drag to select</span>`}
+          <button class="chip" onClick=${() => removeCards(selected)}>Remove</button>` : null}
         <div class="seg" role="group" aria-label="How much each card shows">
           ${DENSITIES.map(([k, label]) => html`<button class=${density === k ? 'on' : ''} aria-pressed=${density === k}
             onClick=${() => commit({ density: k, cards: desk.cards.map(c => ({ ...c, lvl: null })) })}>${label}</button>`)}
         </div>
+        <button class="ghost-btn" title="Lay out cards by group and connection (T)" onClick=${tidy}><${Icon} d=${['M4 5h7v6H4z', 'M14 5h6v4h-6z', 'M14 13h6v6h-6z', 'M4 15h7v4H4z']} size=${16} />Tidy</button>
         ${desk.groups.length ? html`<button class="ghost-btn" onClick=${() => commit({ groups: desk.groups.map(g => ({ ...g, folded: anyOpen })) })}>${anyOpen ? 'Fold groups' : 'Unfold groups'}</button>` : null}
         <label class="ghost-btn file-btn" title="Put pictures on the desk (or paste or drop them)"><input type="file" accept="image/*" multiple
           onChange=${async e => { await addPictures(await picturesFrom(e.target)); e.target.value = ''; }} /><${Icon} d=${ICONS.image} size=${16} />Picture</label>
@@ -713,6 +788,7 @@ function Desk({ desk }) {
             <dt>G</dt><dd>Group the selected cards</dd>
             <dt>Select text in a card</dt><dd>Lift it out, connect it, or make it a card</dd>
             <dt>Click a highlighted passage</dt><dd>Lay out what it breaks into</dd>
+            <dt>T</dt><dd>Tidy the layout</dd>
             <dt>F · 1 · + · −</dt><dd>Fit · 100% · zoom in · out</dd>
             <dt>Esc</dt><dd>Clear selection, cancel</dd>
           </dl>
