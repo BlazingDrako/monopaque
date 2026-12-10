@@ -277,3 +277,8 @@ mark { background: var(--tint); color: inherit; border-radius: 3px; padding: 1px
   .hint { display: none; }
   .history li { grid-template-columns: 80px 44px 1fr; }
 }
+
+/* Desktop app: make room for the window buttons, and let the header drag the window. */
+html.app .top { padding-left: 88px; -webkit-user-select: none; user-select: none; }
+html.app .top a, html.app .top button { -webkit-user-select: none; }
+.privacy .path { font-family: ui-monospace, Menlo, monospace; font-size: 0.86em; word-break: break-all; }

@@ -2,7 +2,8 @@
 import { useRef } from 'preact/hooks';
 import { html, Icon, ICONS } from '../util.js';
 import { useSettings, setSetting, PALETTES, FACES, SIZES, WIDTHS, PAPERS, SOUNDS } from '../settings.js';
-import { exportAll, importAll, eraseAll, useStore } from '../store.js';
+import { exportAll, importAll, eraseAll, useStore, backend } from '../store.js';
+import { isApp } from '../backend.js';
 import { preview } from '../sound.js';
 import { toast } from '../toast.js';
 import { loadExamples } from '../examples.js';
@@ -23,10 +24,16 @@ export function SettingsPanel({ onClose }) {
 
   async function doExport() {
     const data = await exportAll();
+    const name = `monopaque-backup-${new Date().toISOString().slice(0, 10)}.json`;
+    if (isApp) {
+      try { await window.__TAURI__.core.invoke('save_backup', { name, text: JSON.stringify(data) }); toast('Backup saved to Downloads'); }
+      catch (err) { alert(String(err)); }
+      return;
+    }
     const blob = new Blob([JSON.stringify(data)], { type: 'application/json' });
     const a = document.createElement('a');
     a.href = URL.createObjectURL(blob);
-    a.download = `monopaque-backup-${new Date().toISOString().slice(0, 10)}.json`;
+    a.download = name;
     a.click();
     setTimeout(() => URL.revokeObjectURL(a.href), 1000);
   }
@@ -37,7 +44,10 @@ export function SettingsPanel({ onClose }) {
     catch (err) { alert(err.message || 'That file could not be read.'); }
   }
   async function doErase() {
-    if (!confirm('Erase everything you have written in monopaque on this device? This cannot be undone. Export a backup first if you want to keep it.')) return;
+    const msg = isApp
+      ? 'Erase everything in your notebook? It will be moved into a hidden ".erased" folder inside your notebook folder, so you can still recover it by hand.'
+      : 'Erase everything you have written in monopaque on this device? This cannot be undone. Export a backup first if you want to keep it.';
+    if (!confirm(msg)) return;
     await eraseAll();
     toast('Everything erased');
   }
@@ -64,6 +74,7 @@ export function SettingsPanel({ onClose }) {
       <div class="set">
         <div class="set-label">Your data</div>
         <div class="data-btns">
+          ${isApp ? html`<button class="ghost-btn boxed" onClick=${() => backend.reveal()}>Show notebook folder</button>` : null}
           <button class="ghost-btn boxed" onClick=${doExport}>Export a backup</button>
           <button class="ghost-btn boxed" onClick=${() => file.current.click()}>Restore a backup</button>
           <input ref=${file} type="file" accept="application/json,.json" class="sr" onChange=${doImport} />
@@ -72,7 +83,9 @@ export function SettingsPanel({ onClose }) {
         </div>
       </div>
 
-      <div class="privacy"><${Icon} d=${ICONS.lock} /><span>Everything stays in this browser on this device. No account, no cloud, no tracking, no reminders. Export a backup now and then.</span></div>
+      <div class="privacy"><${Icon} d=${ICONS.lock} /><span>${isApp
+        ? html`Your notebook is a folder of plain files on this computer${backend.root ? html`: <span class="path">${backend.root}</span>` : null}. No account, no cloud, no tracking, no reminders.`
+        : 'Everything stays in this browser on this device. No account, no cloud, no tracking, no reminders. Export a backup now and then.'}</span></div>
       <p class="credits">monopaque is free software under the GNU GPL v3. Typing sounds from <a href="https://github.com/monkeytypegame/monkeytype" target="_blank" rel="noopener">Monkeytype</a>. <a href="https://github.com/BlazingDrako/monopaque" target="_blank" rel="noopener">Source code</a>.</p>
     </aside>
   </div>`;

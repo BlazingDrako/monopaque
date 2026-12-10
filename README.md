@@ -4,7 +4,7 @@ A private, local-first notebook for thinking.
 
 Write as much or as little as you want, a single line or many pages. Later, connect your thoughts, lay them side by side on a desk, follow an idea back to where it started, and watch your beliefs change over time.
 
-**Use it:** https://blazingdrako.github.io/monopaque/
+monopaque is a **desktop app** for macOS, Windows and Linux. Your notebook is a folder of plain files on your computer. There is also a web version to try it: https://blazingdrako.github.io/monopaque/
 
 ## What it does
 
@@ -18,43 +18,59 @@ Write as much or as little as you want, a single line or many pages. Later, conn
 
 ## Private by design
 
-Everything you write is stored in your browser's IndexedDB on your own device. There is no account, no server, no analytics and no tracking. Fonts and sounds ship with the app, so it makes no third-party requests. It works offline after the first visit, and you can install it as an app from your browser.
+There is no account, no server, no analytics and no tracking. Fonts and sounds ship with the app, so it never needs the internet.
 
-Because your notebook lives in one browser on one device, **use Settings → Export a backup** now and then. Restore it anywhere with *Restore a backup*.
+**In the desktop app**, your notebook is a normal folder, `Documents/monopaque notebook`:
 
-## Run it yourself
+```
+pages/        one Markdown file per page (a short header holds its kind, dates and belief history)
+links.json    the connections between pages
+desks/        one file per desk
+attachments/  pictures you added
+```
 
-It is plain HTML, CSS and JavaScript with no build step.
+You can open the pages in any text editor, back the folder up with Time Machine, or keep it in iCloud Drive. If monopaque ever disappears, your writing doesn't. *Erase everything* moves the files into a hidden `.erased` folder rather than deleting them.
+
+**In the web version**, everything is stored in your browser's IndexedDB on your own device. Because it lives in one browser, use *Settings → Export a backup* now and then. A backup can be restored into the desktop app.
+
+## Build it yourself
+
+The interface is plain HTML, CSS and JavaScript with no build step, in `web/`. The desktop app wraps it with [Tauri](https://tauri.app), which needs [Rust](https://rustup.rs).
 
 ```bash
 git clone https://github.com/BlazingDrako/monopaque.git
 cd monopaque
-python3 -m http.server 8000
+cargo install tauri-cli --version "^2" --locked
+cargo tauri dev        # run it
+cargo tauri build      # make monopaque.app and a .dmg in src-tauri/target/release/bundle
 ```
 
-Then open http://localhost:8000.
+To run only the web version: `python3 -m http.server 8000 --directory web`, then open http://localhost:8000.
 
 ## Project layout
 
 ```
-index.html          entry point
-css/                styles and local font faces
-js/app.js           shell and routing
-js/store.js         IndexedDB storage (pages, links, desks, pictures)
-js/settings.js      palettes, fonts and preferences
-js/sound.js         typing sounds
-js/views/           Write, Stream, Page, Desk, Map, Settings
-vendor/             Preact and htm
-fonts/, sounds/     bundled assets (see CREDITS.md)
-sw.js               offline support
+web/                    the interface (also published as the web version)
+  index.html            entry point
+  js/app.js             shell and routing
+  js/store.js           pages, links, desks and pictures in memory
+  js/backend.js         where they are saved: files on disk (app) or IndexedDB (web)
+  js/settings.js        palettes, fonts and preferences
+  js/sound.js           typing sounds
+  js/views/             Write, Stream, Page, Desk, Map, Settings
+  vendor/               Preact and htm
+  fonts/, sounds/       bundled assets (see CREDITS.md)
+src-tauri/              the desktop app (Rust): window, notebook folder, file access
+design/                 the app icon source
 ```
 
 ## Roadmap
 
 - Optional, fully private AI "librarian": search by meaning, suggest connections. Off by default, and removable entirely.
 - Import photographed paper journal pages (with text recognition).
+- Quick capture from anywhere with a global shortcut.
+- Signed automatic updates from GitHub releases.
 - Sync between your own devices without a third-party server.
-- Desktop app.
 
 ## License
 

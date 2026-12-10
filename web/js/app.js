@@ -4,6 +4,7 @@ import { render } from 'preact';
 import { useEffect, useState } from 'preact/hooks';
 import { html, Icon, ICONS } from './util.js';
 import { init, useStore } from './store.js';
+import { isApp } from './backend.js';
 import { applyTheme, useSettings, setSetting } from './settings.js';
 import { Toast } from './toast.js';
 import { Write } from './views/write.js';
@@ -54,7 +55,7 @@ function App() {
 
   return html`
     <div class="app">
-      <header class="top">
+      <header class="top" data-tauri-drag-region>
         <a class="brand" href="#/write" aria-label="monopaque, go to Write"><span class="dot"></span>monopaque</a>
         <nav class="nav" aria-label="Views">
           ${NAV.map(([k, label]) => html`<a href=${'#/' + k} class=${active === k ? 'on' : ''} aria-current=${active === k ? 'page' : undefined}>${label}</a>`)}
@@ -76,6 +77,18 @@ function App() {
 applyTheme();
 init().then(() => render(html`<${App} />`, document.getElementById('app')));
 
-if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost')) {
+// In the desktop app, web links open in your own browser instead of inside monopaque.
+if (isApp) {
+  document.documentElement.classList.add('app');
+  document.addEventListener('click', e => {
+    const a = e.target.closest && e.target.closest('a[href]');
+    if (!a) return;
+    const href = a.getAttribute('href');
+    if (/^https?:/i.test(href)) { e.preventDefault(); window.__TAURI__.core.invoke('plugin:opener|open_url', { url: href }); }
+    else if (/^blob:/i.test(href)) e.preventDefault();
+  }, true);
+}
+
+if (!isApp && 'serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost')) {
   navigator.serviceWorker.register('sw.js').catch(() => {});
 }
