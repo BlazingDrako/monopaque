@@ -1,16 +1,21 @@
 // Stream: everything you've written, newest first, searchable.
 import { useState } from 'preact/hooks';
-import { html, KINDS, gist, excerpt, when, bucket, matches, Icon, ICONS } from '../util.js';
+import { html, gist, excerpt, when, bucket, matches, Icon, ICONS } from '../util.js';
 import { useStore } from '../store.js';
 import { KindDot } from './common.js';
+import { allKinds, kindInfo } from '../kinds.js';
+import { useSettings } from '../settings.js';
 
-const FILTERS = [['all', 'Everything'], ...Object.entries(KINDS).map(([k, v]) => [k, v.label + 's'])];
 const ORDER = ['Today', 'This week', 'This month', 'Earlier'];
 
 export function Stream() {
   const { pages, links } = useStore();
   const [q, setQ] = useState(sessionStorage.getItem('mp.q') || '');
   const [filter, setFilter] = useState('all');
+  useSettings();
+  const used = new Set(pages.map(p => p.kind));
+  const FILTERS = [['all', 'Everything'], ...allKinds().filter(k => used.has(k.id)).map(k => [k.id, k.label]),
+    ...[...used].filter(id => id && !allKinds().some(k => k.id === id)).map(id => [id, kindInfo(id).label])];
   const shown = pages.filter(p => (filter === 'all' || p.kind === filter) && matches(p, q.trim()));
   const count = id => links.filter(l => l.from === id || l.to === id).length;
   const groups = ORDER.map(g => ({ g, items: shown.filter(p => bucket(p.created) === g) })).filter(x => x.items.length);
@@ -36,7 +41,7 @@ export function Stream() {
           <span class="entry-main">
             <span class="writing">${first}</span>
             ${rest ? html`<span class="entry-more">${rest}</span>` : null}
-            <span class="meta">${(KINDS[p.kind] || KINDS.spark).label} · ${when(p.created)}${n ? ` · ${n} connection${n === 1 ? '' : 's'}` : ''}${p.attachments?.length ? ` · ${p.attachments.length} picture${p.attachments.length === 1 ? '' : 's'}` : ''}</span>
+            <span class="meta">${kindInfo(p.kind).label} · ${when(p.created)}${n ? ` · ${n} connection${n === 1 ? '' : 's'}` : ''}${p.attachments?.length ? ` · ${p.attachments.length} picture${p.attachments.length === 1 ? '' : 's'}` : ''}</span>
           </span></a>`;
       })}`)}
     ${!groups.length ? html`<p class="empty">${pages.length ? 'Nothing found.' : 'Nothing here yet. Everything you keep in Write shows up here.'}</p>` : null}

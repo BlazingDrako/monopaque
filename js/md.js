@@ -195,8 +195,9 @@ export function highlight(root, quotes) {
       const r = document.createRange();
       r.setStart(p.node, p.from); r.setEnd(p.node, p.to);
       const m = document.createElement('mark');
-      m.className = 'hl';
+      m.className = 'hl' + (q.cls ? ' ' + q.cls : '');
       if (q.id) m.dataset.page = q.id;
+      if (q.key) m.dataset.q = q.key;
       if (q.title) m.title = q.title;
       r.surroundContents(m);
       marks.push(m);
@@ -204,3 +205,6 @@ export function highlight(root, quotes) {
   }
   return marks;
 }
+
+// A short, whitespace-free key for a passage, used to match highlights to links.
+export const quoteKey = t => (t || '').replace(/\s+/g, '').slice(0, 80);

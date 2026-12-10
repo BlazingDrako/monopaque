@@ -1,6 +1,7 @@
 // Map: your whole notebook as a constellation. Connected thoughts pull together.
 import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
-import { html, KINDS, gist, navigate } from '../util.js';
+import { html, gist, navigate } from '../util.js';
+import { kindInfo } from '../kinds.js';
 import { useStore } from '../store.js';
 
 const W = 1600, H = 1000;
@@ -100,7 +101,7 @@ export function MapView() {
           onPointerEnter=${() => setHover(p.id)} onPointerLeave=${() => setHover(null)} onClick=${() => open(p.id)}
           tabindex="0" role="link" aria-label=${gist(p, 80)} onKeyDown=${e => e.key === 'Enter' && navigate('page/' + p.id)}>
           <circle r=${r + 6} class="halo" />
-          <circle r=${r} fill=${(KINDS[p.kind] || KINDS.spark).dot} />
+          <circle r=${r} fill=${kindInfo(p.kind).dot} />
           <text y=${r + 18} text-anchor="middle">${gist(p, 30)}</text>
         </g>`;
       })}

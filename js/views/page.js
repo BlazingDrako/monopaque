@@ -1,12 +1,13 @@
 // One page: read it, keep writing it, connect it, lift pieces out of it.
 import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
-import { html, KINDS, gist, when, longDate, debounce, navigate, URL_RE, inverseRel, Icon, ICONS, uid } from '../util.js';
+import { html, gist, when, longDate, debounce, navigate, URL_RE, inverseRel, Icon, ICONS, uid } from '../util.js';
 import { useStore, pageById, updatePage, deletePage, createPage, addLink, deleteLink, createDesk, saveDesk, getState } from '../store.js';
 import { useSettings, setSetting } from '../settings.js';
 import { Editor, Toolbar } from './editor.js';
 import { toast } from '../toast.js';
 import { ask } from '../dialog.js';
-import { KindDot, Img, picturesFrom, ConnectPicker } from './common.js';
+import { Img, picturesFrom, ConnectPicker } from './common.js';
+import { KindPicker } from '../kinds.js';
 
 // Place a card on a desk, in the next free slot.
 export async function addCardToDesk(deskId, pageId, quote = null) {
@@ -103,11 +104,7 @@ export function PageView({ id }) {
       </div>
     </div>
     <div class="page-meta">
-      <${KindDot} kind=${page.kind} />
-      <label class="sr" for="kind">Kind</label>
-      <select id="kind" class="bare-select" value=${page.kind} onChange=${e => updatePage(id, { kind: e.target.value })}>
-        ${Object.entries(KINDS).map(([k, v]) => html`<option value=${k}>${v.label}</option>`)}
-      </select>
+      <${KindPicker} small value=${page.kind} onChange=${k => updatePage(id, { kind: k })} />
       <span>· ${longDate(page.created)}</span>
       ${page.updated - page.created > 60000 ? html`<span>· edited ${when(page.updated)}</span>` : null}
     </div>
@@ -135,13 +132,16 @@ export function PageView({ id }) {
 
     ${page.attachments?.length ? html`<div class="imgs">${page.attachments.map(f => html`<${Img} key=${f} id=${f}
       onRemove=${() => updatePage(id, { attachments: page.attachments.filter(x => x !== f) })} />`)}</div>` : null}
+    ${page.conf == null ? html`<button class="ghost-btn add-pic" onClick=${() => { const c = page.history?.length ? page.history[page.history.length - 1].conf : 50; setConf(c); updatePage(id, { conf: c, history: page.history?.length ? page.history : [{ at: Date.now(), conf: c, why: 'Started tracking.' }] }); }}>
+      <span class="aa-ico">%</span>Track how sure I am</button>` : null}
     <label class="ghost-btn file-btn add-pic"><input type="file" accept="image/*" multiple onChange=${async e => { await addPics(await picturesFrom(e.target)); e.target.value = ''; }} /><${Icon} d=${ICONS.image} />Add a picture</label>
 
     ${urls.length ? html`<section class="block"><h2 class="eyebrow">Links in this page</h2>
       ${urls.map(u => html`<a class="url" href=${u} target="_blank" rel="noopener noreferrer"><${Icon} d=${ICONS.link} size=${15} />${u.replace(/^https?:\/\//, '')}</a>`)}</section>` : null}
 
-    ${page.kind === 'belief' ? html`<section class="belief">
-      <div class="belief-top"><span class="quiet">How sure I am</span><span class="big-num">${page.conf ?? 50}%</span></div>
+    ${page.conf != null ? html`<section class="belief">
+      <div class="belief-top"><span class="quiet">How sure I am</span><span class="big-num">${page.conf ?? 50}%</span>
+        <button class="ghost-btn small-t" title="Stop tracking (the history is kept)" onClick=${() => updatePage(id, { conf: null })}>Stop tracking</button></div>
       <div class="bar"><div style=${`width:${page.conf ?? 50}%`}></div></div>
       <h2 class="eyebrow">How this changed</h2>
       <ol class="history">
