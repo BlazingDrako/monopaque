@@ -1,6 +1,7 @@
 // Stream: everything you've written, newest first, searchable.
 import { useState } from 'preact/hooks';
-import { html, gist, excerpt, when, bucket, matches, Icon, ICONS } from '../util.js';
+import { html, gist, when, bucket, matches, Icon, ICONS } from '../util.js';
+import { plain } from '../md.js';
 import { useStore, deletePage, restorePage } from '../store.js';
 import { toast } from '../toast.js';
 import { KindDot } from './common.js';
@@ -8,6 +9,29 @@ import { allKinds, kindInfo } from '../kinds.js';
 import { useSettings } from '../settings.js';
 
 const ORDER = ['Today', 'This week', 'This month', 'Earlier'];
+
+// Cut text at a word boundary, never mid-word.
+function clip(t, max) {
+  if (t.length <= max) return t;
+  const cut = t.slice(0, max), sp = cut.lastIndexOf(' ');
+  return cut.slice(0, sp > max * 0.6 ? sp : max).replace(/[\s,;:–—-]+$/, '') + '…';
+}
+
+// A clean headline and the text that follows it, with no overlap between them.
+function preview(p) {
+  const lines = t => plain(t || '').split('\n').map(l => l.replace(/\s+/g, ' ').trim()).filter(Boolean);
+  if (p.title) return { head: clip(lines(p.title).join(' ') || 'Untitled', 120), rest: clip(lines(p.body).join(' '), 200) };
+  const ls = lines(p.body);
+  if (!ls.length) return { head: 'Untitled', rest: '' };
+  let head = ls[0], more = ls.slice(1).join(' ');
+  if (head.length > 120) {
+    // A long first paragraph: headline is its first sentence if that's short enough, else a clean cut.
+    const m = head.match(/^.{20,120}?[.!?…](?=\s)/);
+    if (m) { more = (head.slice(m[0].length).trim() + ' ' + more).trim(); head = m[0]; }
+    else { head = clip(head, 120); more = ''; }
+  }
+  return { head, rest: clip(more, 200) };
+}
 
 export function Stream() {
   const { pages, links } = useStore();
@@ -39,8 +63,7 @@ export function Stream() {
       <h2 class="eyebrow group-h">${g}</h2>
       ${items.map(p => {
         const n = count(p.id);
-        const first = gist(p, 200);
-        const rest = excerpt((p.body || '').slice(first.length), 200);
+        const { head: first, rest } = preview(p);
         return html`<div class="entry-wrap" key=${p.id}><a class="row entry" href=${'#/page/' + p.id}>
           <${KindDot} kind=${p.kind} />
           <span class="entry-main">

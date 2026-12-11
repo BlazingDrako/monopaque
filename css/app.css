@@ -181,14 +181,32 @@ button:disabled { opacity: .45; cursor: default; }
 .desk-empty { padding-top: 80px; }
 .desk-bar { min-height: 58px; flex-shrink: 0; display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 6px 20px; border-bottom: 1px solid var(--line); flex-wrap: wrap; }
 .desk-bar-left, .desk-bar-right { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
-.desk-name { border: 0; background: none; outline: none; font-size: 18px; font-weight: 500; letter-spacing: -.02em; width: 200px; padding: 6px 4px; border-radius: 8px; }
+.desk-title { position: relative; display: flex; align-items: center; gap: 0; }
+.desk-name { border: 0; background: none; outline: none; font-size: 18px; font-weight: 500; letter-spacing: -.02em; width: auto; max-width: 340px; field-sizing: content; min-width: 4ch; padding: 6px 4px 6px 6px; border-radius: 8px; color: var(--ink); }
+.desk-name:hover { background: var(--hover); }
 .desk-name:focus { background: var(--hover); }
+.desk-title .icon-btn { margin-left: -2px; }
+.menu-scrim { position: fixed; inset: 0; z-index: 40; }
+.desk-menu { position: absolute; left: 0; top: calc(100% + 6px); z-index: 41; display: flex; flex-direction: column; padding: 6px; min-width: 220px; max-height: 60vh; overflow-y: auto;
+  border-radius: 14px; background: var(--sheet); border: 1px solid var(--line); box-shadow: var(--shadow); }
+.desk-menu button { text-align: left; padding: 9px 12px; border-radius: 9px; font-size: 14px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.desk-menu button:hover { background: var(--hover); }
+.desk-menu button.on { color: var(--accent); font-weight: 500; }
+.desk-menu .menu-new { display: flex; align-items: center; gap: 8px; color: var(--muted); border-top: 1px solid var(--line); border-radius: 0 0 9px 9px; margin-top: 4px; }
+.icon-btn.on { color: var(--ink); background: var(--hover); }
 .connect-hint { color: var(--accent); font-size: 13px; display: flex; gap: 10px; align-items: center; }
 .seg { display: flex; padding: 3px; border-radius: 20px; background: var(--hover); }
 .seg button { height: 34px; padding: 0 14px; border-radius: 17px; font-size: 13px; color: var(--muted); }
 .seg button.on { color: var(--ink); background: var(--sheet); box-shadow: 0 1px 2px rgb(0 0 0 / .08); }
 .desk-main { flex: 1; min-height: 0; display: flex; position: relative; }
-.tray { width: 310px; flex-shrink: 0; overflow-y: auto; padding: 16px; border-right: 1px solid var(--line); background: var(--sheet); display: flex; flex-direction: column; gap: 10px; }
+.tray { position: absolute; left: 12px; top: 12px; bottom: 12px; z-index: 25; width: 330px; max-width: calc(100% - 24px); overflow-y: auto; padding: 10px 16px 16px;
+  border-radius: 20px; border: 1px solid var(--line); background: var(--sheet); box-shadow: var(--shadow); display: flex; flex-direction: column; gap: 10px; }
+.tray-tabs { display: flex; align-items: center; gap: 2px; margin: 0 -8px 2px -6px; }
+.tray-tabs [role=tab] { height: 34px; padding: 0 12px; border-radius: 17px; font-size: 13px; color: var(--muted); }
+.tray-tabs [role=tab]:hover { color: var(--ink); }
+.tray-tabs [role=tab].on { color: var(--ink); background: var(--hover); }
+.tray-tabs .icon-btn { margin-left: auto; }
+.tray .thread { margin-top: 6px; }
 .tray-item { display: flex; flex-direction: column; gap: 6px; align-items: flex-start; padding: 12px 0; border-bottom: 1px solid var(--line); }
 .canvas { flex: 1; min-width: 0; overflow: hidden; position: relative; cursor: grab; touch-action: none; overscroll-behavior: none;
   background-image: radial-gradient(circle, var(--line) 1.2px, transparent 1.5px); }
@@ -349,7 +367,7 @@ mark.hl { background: var(--tint); color: inherit; padding: 0; border-radius: 2p
 
 /* ---- desk: whole pages, passages, tools ---- */
 .card-text.whole { max-height: 70vh; }
-.card-text.short { max-height: 150px; overflow: hidden; -webkit-mask-image: linear-gradient(#000 70%, transparent); mask-image: linear-gradient(#000 70%, transparent); }
+.card-text.short { max-height: calc(1.55em * 3 + 6px); overflow: hidden; -webkit-mask-image: linear-gradient(#000 70%, transparent); mask-image: linear-gradient(#000 70%, transparent); }
 .card.sized .card-text.short { -webkit-mask-image: none; mask-image: none; overflow-y: auto; }
 .card-text mark.hl[data-q] { cursor: pointer; }
 .card-text mark.hl[data-q]:hover { background: color-mix(in srgb, var(--accent) 28%, transparent); }
