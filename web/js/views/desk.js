@@ -1,7 +1,7 @@
 // The Desk: lay out pages and passages from anywhere, then take them apart.
 // Passages that connect somewhere are highlighted on their cards; click one to lay out what it breaks into.
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks';
-import { html, RELS, gist, when, matches, navigate, uid, debounce, excerpt, inverseRel, Icon, ICONS } from '../util.js';
+import { html, RELS, gist, when, matches, navigate, uid, debounce, Icon, ICONS } from '../util.js';
 import { mdToHtml, highlight, plain, quoteKey } from '../md.js';
 import { Editor } from './editor.js';
 import { useStore, pageById, createDesk, saveDesk, deleteDesk, createPage, updatePage, addLink, updateLink, deleteLink } from '../store.js';
@@ -10,8 +10,7 @@ import { kindInfo } from '../kinds.js';
 import { ask } from '../dialog.js';
 import { toast } from '../toast.js';
 
-const WIDTH = { full: 340, compact: 280, gist: 208 };
-const DENSITIES = [['full', 'Full'], ['compact', 'Short'], ['gist', 'Gist']];
+const WIDTH = { full: 340, gist: 208 };
 const ZMIN = 0.04, ZMAX = 3;
 const clampZ = z => Math.min(ZMAX, Math.max(ZMIN, z));
 const VIEW_KEY = id => 'monopaque.view.' + id;
@@ -66,7 +65,9 @@ function Desk({ desk }) {
   const [anchors, setAnchors] = useState({});   // measured passage positions: { cardId: { key: y } }
   const [tray, setTray] = useState(desk.cards.length === 0);
   const [q, setQ] = useState('');
-  const [panel, setPanel] = useState(null);     // { type: 'page' | 'thread', cardId }
+  const [tab, setTab] = useState('search');     // the sidebar's tab: 'search' | 'follow'
+  const [thread, setThread] = useState(null);   // the card whose thread is being followed
+  const [deskMenu, setDeskMenu] = useState(false);
   const [depth, setDepth] = useState(1);
   const [connecting, setConnecting] = useState(null); // { cardId, quote }
   const [edgeMenu, setEdgeMenu] = useState(null);
@@ -147,8 +148,7 @@ function Desk({ desk }) {
     saveDesk({ ...d, ...s });
   }
 
-  const density = desk.density || 'full';
-  const levelOf = c => c.lvl || density;
+  const levelOf = c => (c.lvl === 'gist' ? 'gist' : 'full');
   const xy = c => pos[c.id] || { x: c.x, y: c.y };
   const size = c => sizes[c.id] || { w: live[c.id]?.w || c.w || WIDTH[levelOf(c)], h: live[c.id]?.h || c.h || (levelOf(c) === 'gist' ? 44 : 140) };
   const groupOf = cid => desk.groups.find(g => g.members.includes(cid));
@@ -194,7 +194,8 @@ function Desk({ desk }) {
   }
 
   // ---- following a thread ----
-  const focus = panel?.type === 'thread' ? desk.cards.find(c => c.id === panel.cardId) : null;
+  const following = tray && tab === 'follow';
+  const focus = thread ? desk.cards.find(c => c.id === thread) : null;
   let reach = null, threadPages = [];
   if (focus) {
     const seen = new Map([[focus.pageId, 0]]);
@@ -210,7 +211,7 @@ function Desk({ desk }) {
     reach = seen;
     threadPages = [...seen.keys()].map(pid => pageById(pid)).filter(Boolean).sort((a, b) => a.created - b.created);
   }
-  const dimmed = c => reach && !reach.has(c.pageId);
+  const dimmed = c => following && reach && !reach.has(c.pageId);
 
   // ---- the view: pan and zoom ----
   const toWorld = (sx, sy) => ({ x: (sx - v.x) / z, y: (sy - v.y) / z });
@@ -325,7 +326,7 @@ function Desk({ desk }) {
     if (!ids.length) return;
     const d = deskRef.current;
     commit({ cards: d.cards.filter(x => !ids.includes(x.id)), groups: d.groups.map(g => ({ ...g, members: g.members.filter(m => !ids.includes(m)) })).filter(g => g.members.length) });
-    if (panel && ids.includes(panel.cardId)) setPanel(null);
+    if (thread && ids.includes(thread)) setThread(null);
     setSelected([]);
     toast(`Removed ${ids.length === 1 ? 'a card' : ids.length + ' cards'} from the desk · ${MOD}Z brings ${ids.length === 1 ? 'it' : 'them'} back`);
   }
@@ -618,7 +619,7 @@ function Desk({ desk }) {
       if (mod && e.key.toLowerCase() === 'a') { e.preventDefault(); setSelected(deskRef.current.cards.map(c => c.id)); return; }
       if (mod) return;
       if (e.key === 'Backspace' || e.key === 'Delete') { if (selected.length) { e.preventDefault(); removeCards(selected); } return; }
-      if (e.key === 'Escape') { setSelected([]); setConnecting(null); setTextSel(null); setEdgeMenu(null); setKeysOpen(false); return; }
+      if (e.key === 'Escape') { setSelected([]); setConnecting(null); setTextSel(null); setEdgeMenu(null); setKeysOpen(false); setDeskMenu(false); return; }
       if (e.key === 'Enter' && selected.length === 1) {
         const c = deskRef.current.cards.find(x => x.id === selected[0]);
         if (c && !c.quote && !c.img) { e.preventDefault(); setEditing(c.id); }
@@ -641,33 +642,34 @@ function Desk({ desk }) {
 
   const results = pages.filter(p => matches(p, q.trim())).slice(0, 60);
   const onDesk = new Set(desk.cards.map(c => c.pageId));
-  const panelCard = panel ? desk.cards.find(c => c.id === panel.cardId) : null;
   const anyOpen = desk.groups.some(g => !g.folded);
   let grid = 24 * z;
   while (grid < 16) grid *= 2;
-  const faded = (a, b) => reach && !(reach.has(a.pageId) && reach.has(b.pageId));
+  const faded = (a, b) => following && reach && !(reach.has(a.pageId) && reach.has(b.pageId));
+  const otherDesks = [...desks].sort((a, b) => b.updated - a.updated);
 
   return html`<div class="desk">
     <div class="desk-bar">
       <div class="desk-bar-left">
-        <button class=${'pill-btn' + (tray ? ' on' : '')} aria-pressed=${tray} onClick=${() => setTray(!tray)}><${Icon} d=${ICONS.search} size=${16} />Gather</button>
-        <label class="sr" for="deskname">Desk name</label>
-        <input id="deskname" class="desk-name" placeholder="Untitled desk" value=${name} onInput=${e => { setName(e.target.value); saveName(e.target.value); }} />
-        <label class="sr" for="deskpick">Switch desk</label>
-        <select id="deskpick" class="field select small-select" value=${desk.id} onChange=${async e => {
-          if (e.target.value === '__new') { const d = await createDesk(''); navigate('desk/' + d.id); } else navigate('desk/' + e.target.value); }}>
-          ${[...desks].sort((a, b) => b.updated - a.updated).map(d => html`<option value=${d.id}>${d.name || 'Untitled desk'}</option>`)}
-          <option value="__new">New desk…</option>
-        </select>
+        <button class=${'icon-btn' + (tray ? ' on' : '')} aria-pressed=${tray} aria-label=${tray ? 'Hide sidebar' : 'Show sidebar'} title="Sidebar"
+          onClick=${() => setTray(!tray)}><${Icon} d=${ICONS.sidebar} size=${20} /></button>
+        <div class="desk-title">
+          <label class="sr" for="deskname">Desk name</label>
+          <input id="deskname" class="desk-name" placeholder="Untitled desk" value=${name} size=${Math.max(8, (name || 'Untitled desk').length)}
+            onInput=${e => { setName(e.target.value); saveName(e.target.value); }} />
+          <button class="icon-btn small" aria-label="Switch desk" aria-haspopup="menu" aria-expanded=${deskMenu} onClick=${() => setDeskMenu(!deskMenu)}>
+            <${Icon} d=${ICONS.down} size=${16} /></button>
+          ${deskMenu ? html`<div class="menu-scrim" onClick=${() => setDeskMenu(false)}></div>
+            <div class="desk-menu rise" role="menu">
+              ${otherDesks.map(d => html`<button role="menuitem" class=${d.id === desk.id ? 'on' : ''} onClick=${() => { setDeskMenu(false); navigate('desk/' + d.id); }}>${d.name || 'Untitled desk'}</button>`)}
+              <button role="menuitem" class="menu-new" onClick=${async () => { setDeskMenu(false); const d = await createDesk(''); navigate('desk/' + d.id); }}><${Icon} d=${ICONS.plus} size=${14} />New desk</button>
+            </div>` : null}
+        </div>
       </div>
       <div class="desk-bar-right">
         ${selected.length > 1 ? html`<span class="quiet small-t">${selected.length} selected</span>
           <button class="chip on" onClick=${groupSelected}>Group</button>
           <button class="chip" onClick=${() => removeCards(selected)}>Remove</button>` : null}
-        <div class="seg" role="group" aria-label="How much each card shows">
-          ${DENSITIES.map(([k, label]) => html`<button class=${density === k ? 'on' : ''} aria-pressed=${density === k}
-            onClick=${() => commit({ density: k, cards: desk.cards.map(c => ({ ...c, lvl: null })) })}>${label}</button>`)}
-        </div>
         <button class="ghost-btn" title="Lay out cards by group and connection (T)" onClick=${tidy}><${Icon} d=${['M4 5h7v6H4z', 'M14 5h6v4h-6z', 'M14 13h6v6h-6z', 'M4 15h7v4H4z']} size=${16} />Tidy</button>
         ${desk.groups.length ? html`<button class="ghost-btn" onClick=${() => commit({ groups: desk.groups.map(g => ({ ...g, folded: anyOpen })) })}>${anyOpen ? 'Fold groups' : 'Unfold groups'}</button>` : null}
         <label class="ghost-btn file-btn" title="Put pictures on the desk (or paste or drop them)"><input type="file" accept="image/*" multiple
@@ -680,19 +682,6 @@ function Desk({ desk }) {
     </div>
 
     <div class="desk-main">
-      ${tray ? html`<aside class="tray slide-l" aria-label="Gather">
-        <div class="search small-search"><${Icon} d=${ICONS.search} size=${16} />
-          <label class="sr" for="gq">Search everything</label>
-          <input id="gq" placeholder="Search everything you've written" value=${q} onInput=${e => setQ(e.target.value)} autofocus /></div>
-        <div class="quiet small-t">${results.length} ${results.length === 1 ? 'page' : 'pages'}</div>
-        ${results.map(p => html`<div class="tray-item">
-          <span class="meta"><${KindDot} kind=${p.kind} size=${7} />${kindInfo(p.kind).label} · ${when(p.created)}</span>
-          <span class="writing small clamp3">${gist(p, 300)}</span>
-          ${onDesk.has(p.id) ? html`<span class="quiet small-t italic">On this desk</span>` : html`<button class="chip" onClick=${() => { const c = addCard(p.id); setSelected([c.id]); }}>Add to desk</button>`}
-        </div>`)}
-        ${!pages.length ? html`<p class="quiet">Nothing written yet. Keep a few thoughts in Write, then gather them here.</p>` : null}
-      </aside>` : null}
-
       <div class=${'canvas' + (panning ? ' panning' : '') + (panning === 'drag' ? ' dragging' : '') + (connecting ? ' connecting' : '')} ref=${canvas}
         onPointerDown=${panStart} onPointerMove=${move} onPointerUp=${drop} onPointerCancel=${drop} onWheel=${onWheel} onDblClick=${onDblBackground} onDragOver=${e => e.preventDefault()} onDrop=${onDropFiles}
         style=${`background-size:${grid}px ${grid}px;background-position:${v.x}px ${v.y}px`}>
@@ -739,16 +728,16 @@ function Desk({ desk }) {
           </div>`)}
           ${desk.cards.filter(c => !hiddenBy(c.id) && !c.img).map(c => html`<${Card} key=${c.id} c=${c} page=${pageById(c.pageId)} links=${links}
             level=${levelOf(c)} at=${xy(c)} refFn=${refFor(c.id)} dim=${dimmed(c)} selected=${selected.includes(c.id)}
-            focused=${panel?.cardId === c.id} target=${connecting && connecting.cardId !== c.id} editing=${editing === c.id}
-            density=${density} w=${live[c.id]?.w || c.w} h=${live[c.id]?.h || c.h}
+            focused=${following && thread === c.id} target=${connecting && connecting.cardId !== c.id} editing=${editing === c.id}
+            w=${live[c.id]?.w || c.w} h=${live[c.id]?.h || c.h}
             onGrab=${e => grab(e, c)} onLevel=${lvl => patchCard(c, { lvl })} onRemove=${() => removeCards([c.id])}
-            onPage=${() => setPanel({ type: 'page', cardId: c.id })} onFollow=${() => { setDepth(1); setPanel({ type: 'thread', cardId: c.id }); setTray(false); }}
+            onPage=${() => navigate('page/' + c.pageId)} onFollow=${() => { setDepth(1); setThread(c.id); setTab('follow'); setTray(true); }}
             onConnect=${() => setConnecting({ cardId: c.id, quote: null })} onWhole=${() => patchCard(c, { whole: !(c.whole ?? true) })}
             onEdit=${on => setEditing(on ? c.id : null)} onTextUp=${e => onTextUp(e, c)} onMark=${key => expand(c, key)}
             onResize=${e => resizeStart(e, c)} onResetSize=${() => patchCard(c, { w: null, h: null })} />`)}
 
           ${!desk.cards.length ? html`<div class="surface-empty"><p class="writing">An empty desk.</p>
-            <p class="quiet">Double-click anywhere to write a note here, or use Gather to bring pages in. On any page, select some text and choose “Take passage to a desk”.</p></div>` : null}
+            <p class="quiet">Double-click anywhere to write a note here, or open the sidebar and search to bring pages in. On any page, select some text and choose “Take passage to a desk”.</p></div>` : null}
         </div>
 
         ${marquee ? html`<div class="marquee" style=${`left:${Math.min(marquee.x0, marquee.x1)}px;top:${Math.min(marquee.y0, marquee.y1)}px;width:${Math.abs(marquee.x1 - marquee.x0)}px;height:${Math.abs(marquee.y1 - marquee.y0)}px`}></div>` : null}
@@ -795,21 +784,35 @@ function Desk({ desk }) {
         </div>` : null}
       </div>
 
-      ${panel && panelCard ? html`<aside class="side panel slide" aria-label=${panel.type === 'page' ? 'Original page' : 'Following a thread'}>
-        <div class="panel-head">
-          <span class="quiet">${panel.type === 'page' ? 'Where this lives' : 'Following the thread of'}</span>
-          <button class="icon-btn" aria-label="Close" onClick=${() => setPanel(null)}><${Icon} d=${ICONS.close} /></button>
+      ${tray ? html`<aside class="tray slide-l" aria-label="Sidebar">
+        <div class="tray-tabs" role="tablist">
+          <button role="tab" aria-selected=${tab === 'search'} class=${tab === 'search' ? 'on' : ''} onClick=${() => setTab('search')}>Search</button>
+          <button role="tab" aria-selected=${tab === 'follow'} class=${tab === 'follow' ? 'on' : ''} onClick=${() => setTab('follow')}>Follow</button>
+          <button class="icon-btn small" aria-label="Hide sidebar" onClick=${() => setTray(false)}><${Icon} d=${ICONS.close} size=${16} /></button>
         </div>
-        ${panel.type === 'page' ? html`<${SourcePanel} c=${panelCard} />` : html`
+        ${tab === 'search' ? html`
+          <div class="search small-search"><${Icon} d=${ICONS.search} size=${16} />
+            <label class="sr" for="gq">Search</label>
+            <input id="gq" placeholder="Search" value=${q} onInput=${e => setQ(e.target.value)} autofocus /></div>
+          <div class="quiet small-t">${results.length} ${results.length === 1 ? 'page' : 'pages'}</div>
+          ${results.map(p => html`<div class="tray-item">
+            <span class="meta"><${KindDot} kind=${p.kind} size=${7} />${kindInfo(p.kind).label} · ${when(p.created)}</span>
+            <span class="writing small clamp3">${gist(p, 300)}</span>
+            ${onDesk.has(p.id) ? html`<span class="quiet small-t italic">On this desk</span>` : html`<button class="chip" onClick=${() => { const c = addCard(p.id); setSelected([c.id]); }}>Add to desk</button>`}
+          </div>`)}
+          ${!pages.length ? html`<p class="quiet">Nothing written yet. Keep a few thoughts in Write, then bring them here.</p>` : null}`
+        : focus ? html`
           <div class="panel-title writing">${gist(pageById(focus.pageId), 90)}</div>
           <p class="quiet small-t">Everything ${depth === 1 ? 'directly connected to this' : `within ${depth} steps of this`}, oldest first. The rest of the desk fades back.</p>
           <div class="chips"><button class="chip" disabled=${depth <= 1} onClick=${() => setDepth(depth - 1)}>Closer</button>
-            <button class="chip" disabled=${threadPages.length >= pages.length} onClick=${() => setDepth(depth + 1)}>One step further</button></div>
+            <button class="chip" disabled=${threadPages.length >= pages.length} onClick=${() => setDepth(depth + 1)}>One step further</button>
+            <button class="chip" onClick=${() => setThread(null)}>Stop following</button></div>
           <ol class="thread">${threadPages.map(p => html`<li>
             <span class="meta"><${KindDot} kind=${p.kind} size=${8} />${when(p.created)}${reach.get(p.id) ? ` · ${reach.get(p.id)} step${reach.get(p.id) > 1 ? 's' : ''} away` : ' · this thought'}</span>
             <a class="writing small" href=${'#/page/' + p.id}>${gist(p, 220)}</a>
             ${onDesk.has(p.id) ? null : html`<button class="chip" onClick=${() => addCard(p.id)}>Add to desk</button>`}
-          </li>`)}</ol>`}
+          </li>`)}</ol>`
+        : html`<p class="quiet small-t">Choose Follow on a card to trace its thread: everything it connects to, oldest first.</p>`}
       </aside>` : null}
     </div>
   </div>`;
@@ -828,7 +831,7 @@ function MdView({ md, quotes, cls, onMark, onDblClick, onMouseUp, reveal }) {
     onClick=${e => { const m = e.target.closest?.('mark.hl[data-q]'); if (m && getSelection().isCollapsed) { e.stopPropagation(); onMark(m.dataset.q); } }}></div>`;
 }
 
-function Card({ c, page, links, level, at, refFn, dim, selected, focused, target, editing, density, w, h, onGrab, onLevel, onRemove, onPage, onFollow, onConnect, onWhole, onEdit, onTextUp, onMark, onResize, onResetSize }) {
+function Card({ c, page, links, level, at, refFn, dim, selected, focused, target, editing, w, h, onGrab, onLevel, onRemove, onPage, onFollow, onConnect, onWhole, onEdit, onTextUp, onMark, onResize, onResetSize }) {
   const save = useMemo(() => debounce((pid, b) => updatePage(pid, { body: b }), 400), []);
   if (!page) return null;
   const sized = h && level !== 'gist';
@@ -836,10 +839,12 @@ function Card({ c, page, links, level, at, refFn, dim, selected, focused, target
   const label = c.quote ? 'Passage · ' + gist(page, 28) : kindInfo(page.kind).label + ' · ' + when(page.created);
   const cls = 'card' + (dim ? ' dim' : '') + (selected ? ' selected' : '') + (focused ? ' focused' : '') + (level === 'gist' ? ' gist' : '') + (sized ? ' sized' : '') + (target ? ' target' : '');
   const style = `left:${at.x}px;top:${at.y}px;width:${w || WIDTH[level]}px` + (sized ? `;height:${h}px` : '');
-  const toggle = () => onLevel(level === 'full' ? (density === 'full' ? 'gist' : density) : 'full');
+  const toggle = () => onLevel(level === 'full' ? 'gist' : null);
   const quotes = passages.map(p => ({ text: p.text, key: p.key, title: 'Breaks into ' + p.others.length + (p.others.length === 1 ? ' thought' : ' thoughts') + ' · click to lay out' }));
   const n = passages.reduce((s, p) => s + p.others.length, 0);
   const whole = c.whole ?? true; // the whole page is the default, like a live snapshot
+  // Only offer a shorter view when there's more than a few lines to hide.
+  const long = (page.body || '').split('\n').length > 4 || plain(page.body || '').length > 220;
 
   let body;
   const textCls = 'card-text writing md' + (whole ? ' whole' : ' short');
@@ -848,16 +853,14 @@ function Card({ c, page, links, level, at, refFn, dim, selected, focused, target
       onChange=${md => save(page.id, md)} onBlur=${() => onEdit(false)}
       onKeyDown=${e => { if (e.key === 'Escape') { e.preventDefault(); e.currentTarget.blur(); } }} />`;
   } else if (c.quote && !whole) {
-    body = html`<div class=${'card-text writing quote' + (level === 'compact' ? ' clamp3' : '')} onMouseUp=${onTextUp}>${c.quote}</div>`;
+    body = html`<div class="card-text writing quote" onMouseUp=${onTextUp}>${c.quote}</div>`;
   } else if (c.quote && whole) {
     body = html`<${MdView} md=${page.body || ''} cls=${textCls} onMark=${onMark} onMouseUp=${onTextUp} reveal
       quotes=${[{ text: c.quote, cls: 'self' }, ...quotes.filter(x => x.key !== quoteKeyOf(c.quote))]} />`;
   } else if (!page.body) {
     body = html`<div class="card-text writing" onDblClick=${() => onEdit(true)}><span class="quiet">Empty. Double-click to write.</span></div>`;
-  } else if (level === 'compact' && !whole) {
-    body = html`<div class="card-text writing clamp3" onDblClick=${() => onEdit(true)} onMouseUp=${onTextUp}>${excerpt(page.body, 400)}</div>`;
   } else {
-    body = html`<${MdView} md=${page.body} cls=${textCls} quotes=${quotes} onMark=${onMark} onDblClick=${() => onEdit(true)} onMouseUp=${onTextUp} />`;
+    body = html`<${MdView} md=${page.body} cls=${long ? textCls : 'card-text writing md whole'} quotes=${quotes} onMark=${onMark} onDblClick=${() => onEdit(true)} onMouseUp=${onTextUp} />`;
   }
 
   return html`<div class=${cls} style=${style} ref=${refFn}>
@@ -876,35 +879,13 @@ function Card({ c, page, links, level, at, refFn, dim, selected, focused, target
       ${level === 'full' && !editing && page.attachments?.length ? html`<div class="card-pics">${page.attachments.map(f => html`<${Img} key=${f} id=${f} cls="pic small" plain />`)}</div>` : null}
       ${level === 'full' && page.refs?.length ? html`<${LinkChips} urls=${page.refs} small />` : null}
       ${level === 'full' ? html`<div class="card-foot" onPointerDown=${e => e.stopPropagation()}>
-        <button onClick=${onPage} title="See where this lives">Page</button>
+        <button onClick=${onPage} title="Open this page">Page</button>
         <button onClick=${onFollow}>Follow</button>
         <button onClick=${onConnect} title="Connect (C)">Connect</button>
-        <button onClick=${onWhole} title=${whole ? (c.quote ? 'Show only the passage' : 'Show the start only') : 'Show the whole page'}>${whole ? (c.quote ? 'Passage only' : 'Shorter') : 'Whole page'}</button>
+        ${c.quote || long ? html`<button onClick=${onWhole} title=${whole ? (c.quote ? 'Show only the passage' : 'Show the first few lines') : 'Show the whole page'}>${whole ? (c.quote ? 'Passage only' : 'Shorter') : 'Whole page'}</button>` : null}
         <button onClick=${onRemove} aria-label="Remove from desk" title="Remove from desk (Backspace)"><${Icon} d=${ICONS.close} size=${14} /></button>
       </div>` : null}`}
     <div class="card-resize" title="Drag to resize. Double-click to reset." onPointerDown=${onResize} onDblClick=${e => { e.stopPropagation(); onResetSize(); }} aria-hidden="true"></div>
   </div>`;
 }
 const quoteKeyOf = quoteKey;
-
-function SourcePanel({ c }) {
-  const { links } = useStore();
-  const page = pageById(c.pageId);
-  if (!page) return null;
-  const body = page.body || '';
-  const squash = t => (t || '').replace(/\s+/g, '');
-  const found = !c.quote || squash(plain(body)).includes(squash(c.quote));
-  const notes = links.filter(l => l.from === page.id || l.to === page.id).map(l => {
-    const out = l.from === page.id;
-    return { rel: out ? l.rel : inverseRel(l.rel), other: pageById(out ? l.to : l.from) };
-  }).filter(x => x.other);
-  return html`
-    <div class="panel-title writing">${kindInfo(page.kind).label} · ${when(page.created)}</div>
-    <div class="source">
-      <div class="source-text writing md" ref=${el => { if (el) { el.innerHTML = mdToHtml(body); if (c.quote) highlight(el, [{ text: c.quote, cls: 'self' }]); } }}></div>
-      ${notes.length ? html`<div class="margin"><div class="eyebrow">Margin</div>
-        ${notes.map(n => html`<a href=${'#/page/' + n.other.id}><span class="accent italic">${n.rel}</span><br /><span class="writing">${gist(n.other, 40)}</span></a>`)}</div>` : null}
-    </div>
-    ${c.quote && !found ? html`<p class="quiet small-t">The passage was edited on its page since it was placed here.</p>` : null}
-    <a class="ghost-btn" href=${'#/page/' + page.id}>Open the page</a>`;
-}
